@@ -361,9 +361,1037 @@
     if not LibraryChunk then error("negrohax: could not load the UI library") end
     local Library = LibraryChunk()
     
-    local EspLibChunk = loadstring((game :: any):HttpGet('https://github.com/skekkstunsua-lgtm/von/raw/refs/heads/main/EspLib.lua'))
-    if not EspLibChunk then error("negrohax: could not load the ESP library") end
-    local EspLib = EspLibChunk()
+    -- ESP is inlined (fixed + optimized) so it can no longer drift with the remote copy.
+    local EspLib = (function()
+    local Cloneref = cloneref or function(Object) return Object end
+
+    if getgenv().EspLib then
+        getgenv().EspLib:Unload()
+    end
+
+    local Players = Cloneref(game:GetService("Players"))
+    local RunService = Cloneref(game:GetService("RunService"))
+    local HttpService = Cloneref(game:GetService("HttpService"))
+    local CoreGui = Cloneref(game:GetService("CoreGui"))
+
+    local LocalPlayer = Players.LocalPlayer
+    local GetHui = gethui or function() return CoreGui end
+
+    local White = Color3.fromRGB(255, 255, 255)
+    local Black = Color3.fromRGB(0, 0, 0)
+    local Purple = Color3.fromRGB(67, 0, 255)
+    local Lilac = Color3.fromRGB(160, 128, 255)
+    local Pale = Color3.fromRGB(253, 253, 255)
+
+    local BoxHeight = 5.8
+    local BoxOffset = Vector3.new(0, -0.4, 0)
+
+    local EspLib = {
+        Directory = "Vergil",
+        FontUrl = "https://github.com/bluescan/proggyfonts/raw/master/ProggyOriginal/ProggyClean.ttf",
+
+        Table = {
+            Enabled = true,
+            TeamCheck = false,
+            Distance = 500,
+
+            Boxes = {
+                Enabled = true,
+
+                Box = {
+                    Enabled = true,
+                    Top = White,
+                    Bot = White,
+                },
+
+                Fill = {
+                    Enabled = true,
+                    Top = Purple,
+                    Bot = Pale,
+                    Transparency = 0.9,
+                },
+            },
+
+            Bars = {
+                Health = {
+                    Enabled = true,
+                    Top = Purple,
+                    Mid = Lilac,
+                    Bot = Pale,
+                },
+            },
+
+            Texts = {
+                Name = {
+                    Enabled = true,
+                    Color = White,
+                },
+
+                Health = {
+                    Enabled = true,
+                    Color = White,
+                },
+
+                Weapon = {
+                    Enabled = true,
+                    Color = White,
+                },
+
+                Distance = {
+                    Enabled = true,
+                    Color = White,
+                },
+            },
+            bha = {
+                Enabled = false;
+                Color = Color3.new(1,1,1);
+                Shading = Enum.AdornShading.XRayShaded;
+                AlwaysOnTop = true;
+                Transparency = 0;
+                SizePadding = 0.01;
+            };
+
+            Ai = {
+                Enabled = false,
+                Distance = 1000,
+            },
+
+            Objects = {
+                Items = {
+                    Enabled = false,
+                    Color = White,
+                    Distance = 150,
+                    Contents = true,
+                },
+
+                Containers = {
+                    Enabled = false,
+                    Color = Lilac,
+                    Distance = 150,
+                    Contents = true,
+                },
+
+                Corpses = {
+                    Enabled = false,
+                    Color = Color3.fromRGB(255, 160, 90),
+                    Distance = 300,
+                    Contents = true,
+                },
+
+                Extracts = {
+                    Enabled = false,
+                    Color = Color3.fromRGB(90, 255, 120),
+                    Distance = 5000,
+                },
+
+                Landmines = {
+                    Enabled = false,
+                    Color = Color3.fromRGB(255, 70, 70),
+                    Distance = 200,
+                },
+
+                Vehicles = {
+                    Enabled = false,
+                    Color = Color3.fromRGB(255, 220, 80),
+                    Distance = 5000,
+                },
+            },
+
+        },
+
+        GetWeapon = nil,
+        Cache = { },
+        Objects = { },
+        Connections = { },
+        Chams = {
+            Players = {};
+        }
+    }
+    local Cache = EspLib.Cache
+    local Objects = EspLib.Objects
+    local Shadow = { }
+    local Styles = { }
+    local Levels = { }
+
+    local function LoadFont()
+        local Folder = EspLib.Directory .. "/Assets"
+        local TtfPath = Folder .. "/ProggyClean.ttf"
+        local JsonPath = Folder .. "/ProggyClean.json"
+
+        if not isfolder(EspLib.Directory) then
+            makefolder(EspLib.Directory)
+        end
+
+        if not isfolder(Folder) then
+            makefolder(Folder)
+        end
+
+        if not isfile(TtfPath) then
+            writefile(TtfPath, game:HttpGet(EspLib.FontUrl))
+        end
+
+        writefile(JsonPath, HttpService:JSONEncode({
+            name = "ProggyClean",
+            faces = {
+                { name = "Regular", weight = 400, style = "normal", assetId = getcustomasset(TtfPath) },
+            },
+        }))
+
+        return Font.new(getcustomasset(JsonPath), Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+    end
+
+    local ProggyClean = LoadFont()
+
+    local function New(Class, Properties)
+        local Object = Instance.new(Class)
+
+        if Object:IsA("GuiObject") then
+            Object.BorderSizePixel = 0
+        end
+
+        for Property, Value in Properties do
+            if Property ~= "Parent" then
+                Object[Property] = Value
+            end
+        end
+
+        Object.Parent = Properties.Parent
+        return Object
+    end
+
+    local function Text(Properties)
+        Properties.BackgroundTransparency = 1
+        Properties.FontFace = ProggyClean
+        Properties.TextSize = 12
+        Properties.TextColor3 = White
+        Properties.TextStrokeTransparency = 0
+
+        return New("TextLabel", Properties)
+    end
+
+    local function Outline(Parent)
+        New("UIStroke", {
+            Parent = Parent,
+            Color = Black,
+            LineJoinMode = Enum.LineJoinMode.Miter,
+            BorderOffset = UDim.new(0, 1),
+        })
+
+        local Middle = New("UIStroke", {
+            Parent = Parent,
+            Color = White,
+            LineJoinMode = Enum.LineJoinMode.Miter,
+        })
+
+        New("UIStroke", {
+            Parent = Parent,
+            Color = Black,
+            LineJoinMode = Enum.LineJoinMode.Miter,
+            BorderOffset = UDim.new(0, -1),
+        })
+
+        return Middle
+    end
+
+    local Gui = New("ScreenGui", {
+        Name = "Banana esp",
+        Parent = GetHui(),
+        IgnoreGuiInset = true,
+        ResetOnSpawn = false,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        DisplayOrder = 1,
+    })
+
+    local function Diff(Source, Copy)
+        local Dirty = false
+
+        for Key, Value in Source do
+            if type(Value) == "table" then
+                local Inner = Copy[Key]
+
+                if type(Inner) ~= "table" then
+                    Inner = { }
+                    Copy[Key] = Inner
+                    Dirty = true
+                end
+
+                if Diff(Value, Inner) then
+                    Dirty = true
+                end
+            elseif Copy[Key] ~= Value then
+                Copy[Key] = Value
+                Dirty = true
+            end
+        end
+
+        return Dirty
+    end
+
+    local function Compile()
+        local Settings = EspLib.Table
+        local Box = Settings.Boxes.Box
+        local Fill = Settings.Boxes.Fill
+        local Health = Settings.Bars.Health
+
+        Styles.Box = ColorSequence.new(Box.Bot, Box.Top)
+        Styles.Fill = ColorSequence.new(Fill.Bot, Fill.Top)
+        Styles.Bar = ColorSequence.new{
+            ColorSequenceKeypoint.new(0, Health.Bot),
+            ColorSequenceKeypoint.new(0.5, Health.Mid),
+            ColorSequenceKeypoint.new(1, Health.Top),
+        }
+    end
+
+    local function Style(Esp)
+        local Settings = EspLib.Table
+        local Boxes = Settings.Boxes
+
+        Esp.Fill.Visible = Boxes.Enabled and Boxes.Fill.Enabled
+        Esp.Fill.BackgroundTransparency = Boxes.Fill.Transparency or 0.9
+        Esp.FillGradient.Color = Styles.Fill
+
+        Esp.Box.Visible = Boxes.Enabled and Boxes.Box.Enabled
+        Esp.BoxGradient.Color = Styles.Box
+
+        Esp.Bar.Visible = Settings.Bars.Health.Enabled
+        Esp.BarGradient.Color = Styles.Bar
+
+        for Key, Label in Esp.Labels do
+            local Data = Settings.Texts[Key]
+            if Data then
+                Label.Visible = Data.Enabled
+                Label.TextColor3 = Data.Color
+            end
+        end
+    end
+
+    local function StyleObject(Entry)
+        local Data = EspLib.Table.Objects[Entry.Category]
+        if not Data then return end
+
+        Entry.Labels.Name.TextColor3 = Data.Color
+        Entry.Labels.Contents.Visible = Data.Contents == true
+    end
+
+    local function Level(Ratio)
+        local Step = math.floor(Ratio * 200 + 0.5)
+        local Sequence = Levels[Step]
+
+        if Sequence then
+            return Sequence
+        end
+
+        if Step >= 200 then
+            Sequence = NumberSequence.new(0)
+        elseif Step <= 0 then
+            Sequence = NumberSequence.new(1)
+        else
+            local Cut = Step / 200
+
+            Sequence = NumberSequence.new{
+                NumberSequenceKeypoint.new(0, 0),
+                NumberSequenceKeypoint.new(Cut, 0),
+                NumberSequenceKeypoint.new(Cut + 0.001, 1),
+                NumberSequenceKeypoint.new(1, 1),
+            }
+        end
+
+        Levels[Step] = Sequence
+        return Sequence
+    end
+
+    local function PaintHealth(Esp)
+        Esp.BarGradient.Transparency = Level(Esp.Shown)
+        Esp.Labels.Health.Position = UDim2.new(0, -12, 1 - Esp.Shown, 0)
+    end
+
+    function EspLib.Chams:DoBHAChams(chr: Instance, allowlist: {any})
+        local Settings = EspLib["Table"]["bha"]
+        local CIntances = {}
+        for _, v in chr:GetChildren() do
+            if table.find(allowlist, v.Name) then
+                local BoxHandleAdornment = Instance.new("BoxHandleAdornment");
+                BoxHandleAdornment.Parent = v;
+                BoxHandleAdornment.Adornee = v;
+                BoxHandleAdornment.Size = v.Size + (Vector3.new(1, 1, 1)* Settings.SizePadding);
+                BoxHandleAdornment.Color3 = Settings.Color;
+                BoxHandleAdornment.Shading = Settings.Shading;
+                BoxHandleAdornment.AlwaysOnTop = Settings.AlwaysOnTop;
+                BoxHandleAdornment.Transparency = Settings.Transparency;
+                BoxHandleAdornment.Name = "\0";
+                BoxHandleAdornment.Visible = Settings.Enabled;
+                table.insert(CIntances, BoxHandleAdornment);
+            end;
+        end;
+        EspLib.Chams.Players[chr.Name] = CIntances;
+    end;
+
+    function EspLib.Chams:ClearPlrChams(plr: string)
+        local list = EspLib.Chams.Players[plr]
+        if not list then return end
+        for _, v in list do
+            if v.Parent then v:Destroy() end
+        end
+        table.clear(list)
+        EspLib.Chams.Players[plr] = nil
+    end
+
+    function EspLib.Chams:Update()
+        local Settings = EspLib["Table"]["bha"]
+        local Padding = Vector3.new(1, 1, 1) * Settings.SizePadding
+
+        for _, List in EspLib.Chams.Players do
+            for i = #List, 1, -1 do
+                local Inst = List[i]
+                local Part = Inst.Parent
+
+                if not Part then
+                    table.remove(List, i)
+                elseif Inst:IsA("BoxHandleAdornment") and Settings.Enabled then
+                    local Size = Part.Size + Padding
+
+                    if Inst.Color3 ~= Settings.Color then
+                        Inst.Color3 = Settings.Color
+                    end
+
+                    if Inst.Shading ~= Settings.Shading then
+                        Inst.Shading = Settings.Shading
+                    end
+
+                    if Inst.AlwaysOnTop ~= Settings.AlwaysOnTop then
+                        Inst.AlwaysOnTop = Settings.AlwaysOnTop
+                    end
+
+                    if Inst.Transparency ~= Settings.Transparency then
+                        Inst.Transparency = Settings.Transparency
+                    end
+
+                    if Inst.Size ~= Size then
+                        Inst.Size = Size
+                    end
+
+                    if not Inst.Visible then
+                        Inst.Visible = true
+                    end
+                elseif Inst.Visible then
+                    Inst.Visible = false
+                end
+            end
+        end
+    end;
+
+
+    local function SetHealth(Esp, Humanoid)
+        local Health = math.max(Humanoid.Health, 0)
+
+        Esp.Target = math.clamp(Health / math.max(Humanoid.MaxHealth, 1), 0, 1)
+        Esp.Labels.Health.Text = tostring(math.floor(Health + 0.5))
+    end
+
+    local function SetWeapon(Esp)
+        local Character = Esp.Character
+
+        if not Character then
+            return
+        end
+
+        local GetWeapon = EspLib.GetWeapon
+        local Name = GetWeapon and GetWeapon(Character)
+
+        if not Name then
+            local Tool = Character:FindFirstChildOfClass("Tool")
+            Name = Tool and Tool.Name or "none"
+        end
+
+        if Esp.Weapon ~= Name then
+            Esp.Weapon = Name
+            Esp.Labels.Weapon.Text = Name
+        end
+    end
+
+    local function Hide(Esp)
+        if Esp.Visible then
+            Esp.Visible = false
+            Esp.Holder.Visible = false
+        end
+    end
+
+    local function Show(Esp)
+        if not Esp.Visible then
+            Esp.Visible = true
+            Esp.Holder.Visible = true
+        end
+    end
+
+    local function Unbind(Esp)
+        for _, Link in Esp.Links do
+            Link:Disconnect()
+        end
+
+        table.clear(Esp.Links)
+        Esp.Character = nil
+        Esp.Root = nil
+        Esp.Humanoid = nil
+    end
+
+    local function BindHumanoid(Esp, Humanoid)
+        local function Changed()
+            if Esp.Humanoid == Humanoid then
+                SetHealth(Esp, Humanoid)
+            end
+        end
+
+        Esp.Humanoid = Humanoid
+
+        table.insert(Esp.Links, Humanoid.HealthChanged:Connect(Changed))
+        table.insert(Esp.Links, Humanoid:GetPropertyChangedSignal("MaxHealth"):Connect(Changed))
+
+        SetHealth(Esp, Humanoid)
+        Esp.Shown = Esp.Target
+        PaintHealth(Esp)
+    end
+
+    local function Bind(Esp, Character)
+        Unbind(Esp)
+
+        Esp.Character = Character
+        Esp.Root = Character:FindFirstChild("HumanoidRootPart")
+
+        table.insert(Esp.Links, Character.ChildAdded:Connect(function(Child)
+            if Child.Name == "HumanoidRootPart" then
+                Esp.Root = Child
+            elseif Child:IsA("Humanoid") then
+                BindHumanoid(Esp, Child)
+            elseif Child:IsA("Tool") then
+                SetWeapon(Esp)
+            end
+        end))
+
+        table.insert(Esp.Links, Character.ChildRemoved:Connect(function(Child)
+            if Child == Esp.Root then
+                Esp.Root = nil
+            elseif Child == Esp.Humanoid then
+                Esp.Humanoid = nil
+            elseif Child:IsA("Tool") then
+                SetWeapon(Esp)
+            end
+        end))
+
+        local Humanoid = Character:FindFirstChildOfClass("Humanoid")
+
+        if Humanoid then
+            BindHumanoid(Esp, Humanoid)
+        end
+
+        SetWeapon(Esp)
+    end
+
+    local function Create(Name)
+        local Holder = New("Frame", {
+            Parent = Gui,
+            BackgroundTransparency = 1,
+            Visible = false,
+        })
+
+        local Fill = New("Frame", {
+            Parent = Holder,
+            Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = White,
+            BackgroundTransparency = 0.9,
+        })
+
+        local Box = New("Frame", {
+            Parent = Holder,
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+        })
+
+        local Bar = New("Frame", {
+            Parent = Holder,
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.fromOffset(-6, 0),
+            Size = UDim2.new(0, 4, 1, 0),
+            BackgroundTransparency = 1,
+        })
+        Outline(Bar)
+
+        local BarFill = New("Frame", {
+            Parent = Bar,
+            Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = White,
+        })
+
+        local Bottom = New("Frame", {
+            Parent = Holder,
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 0, 1, 3),
+            Size = UDim2.new(1, 0, 0, 22),
+        })
+
+        New("UIListLayout", {
+            Parent = Bottom,
+            HorizontalAlignment = Enum.HorizontalAlignment.Center,
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            Padding = UDim.new(0, 1),
+        })
+
+        local Esp = {
+            Player = nil,
+            Holder = Holder,
+            Fill = Fill,
+            Box = Box,
+            Bar = Bar,
+
+            FillGradient = New("UIGradient", { Parent = Fill, Rotation = -90 }),
+            BoxGradient = New("UIGradient", { Parent = Outline(Box), Rotation = -90 }),
+            BarGradient = New("UIGradient", { Parent = BarFill, Rotation = -90 }),
+
+            Labels = {
+                Name = Text({
+                    Parent = Holder,
+                    AnchorPoint = Vector2.new(0.5, 1),
+                    Position = UDim2.new(0.5, 0, 0, -3),
+                    Size = UDim2.fromOffset(0, 10),
+                    Text = Name,
+                }),
+
+                Health = Text({
+                    Parent = Holder,
+                    AnchorPoint = Vector2.new(1, 0.5),
+                    Position = UDim2.fromOffset(-12, 0),
+                    Size = UDim2.fromOffset(0, 10),
+                    TextXAlignment = Enum.TextXAlignment.Right,
+                    Text = "100",
+                }),
+
+                Weapon = Text({
+                    Parent = Bottom,
+                    Size = UDim2.new(1, 0, 0, 10),
+                    LayoutOrder = 1,
+                    Text = "none",
+                }),
+
+                Distance = Text({
+                    Parent = Bottom,
+                    Size = UDim2.new(1, 0, 0, 10),
+                    LayoutOrder = 2,
+                    Text = "0m",
+                }),
+            },
+
+            Character = nil,
+            Root = nil,
+            Humanoid = nil,
+
+            Target = 1,
+            Shown = 1,
+            Visible = false,
+            X = -1,
+            Y = -1,
+            Width = -1,
+            Height = -1,
+            Meters = -1,
+            Weapon = "none",
+            NextWeapon = 0,
+
+            Links = { },
+            PlayerLinks = { },
+        }
+
+        Style(Esp)
+        return Esp
+    end
+
+    function EspLib:Add(Player)
+        if Player == LocalPlayer or Cache[Player] then
+            return
+        end
+
+        local Esp = Create(Player.Name)
+        Esp.Player = Player
+
+        Esp.PlayerLinks = {
+            Player.CharacterAdded:Connect(function(Character)
+                Bind(Esp, Character)
+            end),
+
+            Player.CharacterRemoving:Connect(function()
+                Unbind(Esp)
+                Hide(Esp)
+            end),
+        }
+
+        Cache[Player] = Esp
+
+        if Player.Character then
+            Bind(Esp, Player.Character)
+        end
+
+        return Esp
+    end
+
+    function EspLib:AddModel(Model)
+        if Cache[Model] then
+            return Cache[Model]
+        end
+
+        local Esp = Create(Model.Name)
+
+        Esp.PlayerLinks = {
+            Model.AncestryChanged:Connect(function()
+                if not Model:IsDescendantOf(workspace) then
+                    EspLib:Remove(Model)
+                end
+            end),
+        }
+
+        Cache[Model] = Esp
+        Bind(Esp, Model)
+
+        return Esp
+    end
+
+    local function Resolve(Object)
+        if Object:IsA("Model") then
+            return Object.PrimaryPart or Object:FindFirstChildWhichIsA("BasePart", true)
+        end
+
+        if Object:IsA("BasePart") or Object:IsA("Attachment") then
+            return Object
+        end
+
+        return Object:FindFirstChildWhichIsA("BasePart", true)
+    end
+
+    function EspLib:AddObject(Object, Category, Name)
+        if Objects[Object] then
+            return Objects[Object]
+        end
+
+        local Holder = New("Frame", {
+            Parent = Gui,
+            BackgroundTransparency = 1,
+            Size = UDim2.fromOffset(0, 0),
+            Visible = false,
+        })
+
+        local Entry = {
+            Object = Object,
+            Category = Category,
+            Holder = Holder,
+            Part = Resolve(Object),
+
+            Labels = {
+                Name = Text({
+                    Parent = Holder,
+                    AnchorPoint = Vector2.new(0.5, 0),
+                    Size = UDim2.fromOffset(0, 10),
+                    Text = Name or Object.Name,
+                }),
+
+                Distance = Text({
+                    Parent = Holder,
+                    AnchorPoint = Vector2.new(0.5, 0),
+                    Position = UDim2.fromOffset(0, 11),
+                    Size = UDim2.fromOffset(0, 10),
+                    Text = "0m",
+                }),
+
+                Contents = Text({
+                    Parent = Holder,
+                    AnchorPoint = Vector2.new(0.5, 0),
+                    Position = UDim2.fromOffset(0, 22),
+                    Size = UDim2.fromOffset(0, 10),
+                    TextYAlignment = Enum.TextYAlignment.Top,
+                    Text = "",
+                }),
+            },
+
+            Info = "",
+            Contents = "",
+            ShownInfo = nil,
+            ShownContents = "",
+            Visible = false,
+            X = -1,
+            Y = -1,
+            Meters = -1,
+
+            Links = { },
+        }
+
+        table.insert(Entry.Links, Object.AncestryChanged:Connect(function()
+            if not Object:IsDescendantOf(workspace) then
+                EspLib:RemoveObject(Object)
+            end
+        end))
+
+        Objects[Object] = Entry
+        StyleObject(Entry)
+
+        return Entry
+    end
+
+    function EspLib:RemoveObject(Object)
+        local Entry = Objects[Object]
+
+        if not Entry then
+            return
+        end
+
+        Objects[Object] = nil
+
+        for _, Link in Entry.Links do
+            Link:Disconnect()
+        end
+
+        table.clear(Entry.Links)
+        Entry.Holder:Destroy()
+    end
+
+    function EspLib:Remove(Player)
+        local Esp = Cache[Player]
+
+        if not Esp then
+            return
+        end
+
+        Cache[Player] = nil
+        Unbind(Esp)
+
+        for _, Link in Esp.PlayerLinks do
+            Link:Disconnect()
+        end
+
+        Esp.Holder:Destroy()
+    end
+
+    local function Step(Delta)
+        local Settings = EspLib.Table
+
+        if Diff(Settings, Shadow) then
+            Compile()
+
+            for _, Esp in Cache do
+                Style(Esp)
+            end
+
+            for _, Entry in Objects do
+                StyleObject(Entry)
+            end
+        end
+
+        -- The BHA chams are plain adornments driven entirely by the settings
+        -- table. Without this call the bha toggles / colours never apply.
+        EspLib.Chams:Update()
+
+        local Camera = workspace.CurrentCamera
+        if not Camera then return end
+        local Origin = Camera.CFrame.Position
+        local Viewport = Camera.ViewportSize
+        local Factor = Viewport.Y / (2 * math.tan(math.rad(Camera.FieldOfView) / 2)) * BoxHeight
+        local TeamCheck = Settings.TeamCheck
+        local Team = LocalPlayer.Team
+        local ShowDistance = Settings.Texts.Distance.Enabled
+        local ShowWeapon = Settings.Texts.Weapon.Enabled
+        local GetWeapon = EspLib.GetWeapon
+        local PlayerRange = Settings.Distance
+        local PlayerRangeSquared = PlayerRange * PlayerRange
+        local AiRange = Settings.Ai.Distance
+        local AiRangeSquared = AiRange * AiRange
+        local Clock = os.clock()
+        local Smooth = math.min(Delta * 12, 1)
+
+        for _, Esp in Cache do
+            local Player = Esp.Player
+            local Root = Esp.Root
+            local Enabled, Range, RangeSquared = Settings.Enabled, PlayerRange, PlayerRangeSquared
+
+            if not Player then
+                Enabled, Range, RangeSquared = Settings.Ai.Enabled, AiRange, AiRangeSquared
+            end
+
+            if not Enabled or not Root or (Player and not Esp.Humanoid)
+                or Esp.Target <= 0 or (TeamCheck and Team and Player and Player.Team == Team) then
+                Hide(Esp)
+                continue
+            end
+
+            local Position = Root.Position + BoxOffset
+            local Offset = Position - Origin
+            local DistanceSquared = Offset:Dot(Offset)
+
+            if Range < 0 or DistanceSquared > RangeSquared then
+                Hide(Esp)
+                continue
+            end
+
+            local Screen = Camera:WorldToViewportPoint(Position)
+            local Depth = Screen.Z
+
+            if Depth <= 0 then
+                Hide(Esp)
+                continue
+            end
+
+            local Height = math.floor(Factor / Depth + 0.5)
+            local Width = math.floor(Height / 1.5 + 0.5)
+            local X = math.floor(Screen.X - Width / 2 + 0.5)
+            local Y = math.floor(Screen.Y - Height / 2 + 0.5)
+
+            if X > Viewport.X or Y > Viewport.Y or X + Width < 0 or Y + Height < 0 then
+                Hide(Esp)
+                continue
+            end
+
+            if X ~= Esp.X or Y ~= Esp.Y then
+                Esp.X, Esp.Y = X, Y
+                Esp.Holder.Position = UDim2.fromOffset(X, Y)
+            end
+
+            if Width ~= Esp.Width or Height ~= Esp.Height then
+                Esp.Width, Esp.Height = Width, Height
+                Esp.Holder.Size = UDim2.fromOffset(Width, Height)
+            end
+
+            if ShowDistance then
+                local Meters = math.floor(math.sqrt(DistanceSquared) + 0.5)
+
+                if Meters ~= Esp.Meters then
+                    Esp.Meters = Meters
+                    Esp.Labels.Distance.Text = Meters .. "m"
+                end
+            end
+
+            if Esp.Shown ~= Esp.Target then
+                local Shown = Esp.Shown + (Esp.Target - Esp.Shown) * Smooth
+
+                if math.abs(Esp.Target - Shown) < 0.005 then
+                    Shown = Esp.Target
+                end
+
+                Esp.Shown = Shown
+                PaintHealth(Esp)
+            end
+
+            if GetWeapon and ShowWeapon and Clock >= Esp.NextWeapon then
+                Esp.NextWeapon = Clock + 0.25
+                SetWeapon(Esp)
+            end
+
+            Show(Esp)
+        end
+
+        for Object, Entry in Objects do
+            local Data = Settings.Objects[Entry.Category]
+            if not Data or not Data.Enabled then
+                Hide(Entry)
+                continue
+            end
+
+            local Part = Entry.Part
+
+            if not Part or not Part.Parent then
+                Part = Resolve(Object)
+                Entry.Part = Part
+
+                if not Part then
+                    Hide(Entry)
+                    continue
+                end
+            end
+
+            local Position = Part:IsA("Attachment") and Part.WorldPosition or Part.Position
+            local Offset = Position - Origin
+            local DistanceSquared = Offset:Dot(Offset)
+            local DataDistance = Data.Distance
+
+            if DataDistance < 0 or DistanceSquared > DataDistance * DataDistance then
+                Hide(Entry)
+                continue
+            end
+
+            local Screen = Camera:WorldToViewportPoint(Position)
+
+            if Screen.Z <= 0 or Screen.X < 0 or Screen.Y < 0
+                or Screen.X > Viewport.X or Screen.Y > Viewport.Y then
+                Hide(Entry)
+                continue
+            end
+
+            local X = math.floor(Screen.X + 0.5)
+            local Y = math.floor(Screen.Y + 0.5)
+
+            if X ~= Entry.X or Y ~= Entry.Y then
+                Entry.X, Entry.Y = X, Y
+                Entry.Holder.Position = UDim2.fromOffset(X, Y)
+            end
+
+            local Meters = math.floor(math.sqrt(DistanceSquared) + 0.5)
+
+            if Meters ~= Entry.Meters or Entry.Info ~= Entry.ShownInfo then
+                Entry.Meters = Meters
+                Entry.ShownInfo = Entry.Info
+                Entry.Labels.Distance.Text = Entry.Info == "" and Meters .. "m" or Entry.Info .. " | " .. Meters .. "m"
+            end
+
+            if Entry.Contents ~= Entry.ShownContents then
+                Entry.ShownContents = Entry.Contents
+                Entry.Labels.Contents.Text = Entry.Contents
+            end
+
+            Show(Entry)
+        end
+    end
+
+    function EspLib:Unload()
+        RunService:UnbindFromRenderStep("BananaEsp")
+
+        for _, Connection in EspLib.Connections do
+            Connection:Disconnect()
+        end
+        table.clear(EspLib.Connections)
+
+        for Player in Cache do
+            EspLib:Remove(Player)
+        end
+
+        for Object in Objects do
+            EspLib:RemoveObject(Object)
+        end
+
+        for name, list in EspLib.Chams.Players do
+            for _, v in list do
+                if v.Parent then v:Destroy() end
+            end
+        end
+        table.clear(EspLib.Chams.Players)
+
+        Gui:Destroy()
+        getgenv().EspLib = nil
+    end
+
+    Diff(EspLib.Table, Shadow)
+    Compile()
+
+    for _, Player in Players:GetPlayers() do
+        EspLib:Add(Player)
+    end
+
+    table.insert(EspLib.Connections, Players.PlayerAdded:Connect(function(Player)
+        EspLib:Add(Player)
+    end))
+
+    table.insert(EspLib.Connections, Players.PlayerRemoving:Connect(function(Player)
+        EspLib:Remove(Player)
+    end))
+
+    RunService:BindToRenderStep("BananaEsp", Enum.RenderPriority.Camera.Value + 1, Step)
+
+    getgenv().EspLib = EspLib
+
+    return EspLib
+
+    end)()
 
     local Window = Library:Window({
         Name = 'negrohaxprism<font color="rgb(126, 192, 255)">.cc</font> | developer  | lifetime',
@@ -1440,6 +2468,16 @@ do -- combat
     end
     local _ScanProgress = 0;
     local _ScanStatus = "idle";
+    local _ScanAt = 0;
+    -- Published so the later status-bar region can show the latest manip scan.
+    aaEnv.ManipBarSet = function(progress, status)
+        _ScanProgress = progress;
+        _ScanStatus = status;
+        _ScanAt = os.clock();
+    end
+    aaEnv.ManipBarGet = function()
+        return _ScanProgress, _ScanStatus, _ScanAt;
+    end
     local _NoRecoilEnabled = false;
     local RageBotEnabled = false;
     local _SilentReload = false;
@@ -1788,28 +2826,40 @@ do -- combat
         -- origin off the wall face it just peeked around.
         function findminoffset(target, origin, ignorezeropos)
             if not target or not target.Parent or typeof(origin) ~= "Vector3" then
+                aaEnv.ManipBarSet(0, "idle")
                 return nil, false, nil
             end
             local model = target:FindFirstAncestorOfClass("Model")
-            if not model then return nil, false, nil end
+            if not model then
+                aaEnv.ManipBarSet(0, "idle")
+                return nil, false, nil
+            end
             local aimpos = target.Position
             local toTarget = aimpos - origin
             if toTarget.Magnitude < 0.001 then
                 return Vector3.zero, false, target
             end
 
+            aaEnv.ManipBarSet(0, "scanning")
+
             -- Direct line is clear: no need to move the origin at all.
             if not ignorezeropos and ManipClear(origin, aimpos, model) then
+                aaEnv.ManipBarSet(1, "clear")
                 return Vector3.zero, false, target
             end
 
             local maxDist = math.max(math.min(Manips, MANIP_MAX_DIST), 0)
-            if maxDist <= 0 then return nil, false, nil end
+            if maxDist <= 0 then
+                aaEnv.ManipBarSet(0, "failed")
+                return nil, false, nil
+            end
 
             local right, up = ManipBasis(toTarget.Unit)
             local samples = math.max(8, math.floor(ManipScanCount))
             local rings = 10
             local startR = math.min(0.75, maxDist)
+            local totalSamples = rings * samples
+            local done = 0
 
             for r = 1, rings do
                 local radius
@@ -1819,6 +2869,8 @@ do -- combat
                     radius = startR * ((maxDist / startR) ^ ((r - 1) / (rings - 1)))
                 end
                 for s = 1, samples do
+                    done += 1
+                    aaEnv.ManipBarSet(done / totalSamples, "scanning")
                     local angle = ((s - 1) / samples) * math.pi * 2
                     local dir = right * math.cos(angle) + up * math.sin(angle)
                     local offset = dir * radius
@@ -1827,10 +2879,12 @@ do -- combat
                     -- Check slightly past newOrigin (0.4 studs) so we don't sit flush against a wall
                     if ManipClear(origin, newOrigin + dir * 0.4, model)
                         and ManipClear(newOrigin, aimpos, model) then
+                        aaEnv.ManipBarSet(done / totalSamples, "found")
                         return offset, true, target
                     end
                 end
             end
+            aaEnv.ManipBarSet(1, "failed")
             return nil, false, nil
         end
 
@@ -2430,7 +3484,7 @@ do -- combat
         -- asking for a peek (waiting out the peek cooldown if needed) and
         -- fires from the real head as soon as the server has it. If the peek
         -- never comes the shot is dropped instead of fired as an invalid.
-        local function QueueSilentShot(Args, Target)
+        local function _QueueSilentShot(Args, Target)
             task.spawn(function()
                 local queueStart = os.clock()
                 local deadline = queueStart + 1.0
@@ -3963,6 +5017,178 @@ do -- esp
     })
 end
 end -- esp module
+
+do -- esp extras: bha chams, object markers, ai markers
+    -- BHA chams are created once per spawned character and then driven by the
+    -- library's own Chams:Update() (called every render step inside the lib).
+    local BhaParts = { "Head", "Torso", "UpperTorso", "LowerTorso",
+        "Left Arm", "Right Arm", "Left Leg", "Right Leg",
+        "LeftUpperArm", "LeftLowerArm", "LeftHand",
+        "RightUpperArm", "RightLowerArm", "RightHand",
+        "LeftUpperLeg", "LeftLowerLeg", "LeftFoot",
+        "RightUpperLeg", "RightLowerLeg", "RightFoot" }
+    local bhaConns = {}
+    local function bindBha(plr, character)
+        if plr == LocalPlayer or not character then return end
+        if EspLib.Chams.Players[plr.Name] then return end
+        pcall(function() EspLib.Chams:DoBHAChams(character, BhaParts) end)
+    end
+    local function unbindBha(plr)
+        pcall(function() EspLib.Chams:ClearPlrChams(plr.Name) end)
+    end
+    local function watchBha(plr)
+        if plr == LocalPlayer then return end
+        table.insert(bhaConns, plr.CharacterAdded:Connect(function(char) bindBha(plr, char) end))
+        table.insert(bhaConns, plr.CharacterRemoving:Connect(function() unbindBha(plr) end))
+        if plr.Character then bindBha(plr, plr.Character) end
+    end
+    for _, plr in Players:GetPlayers() do watchBha(plr) end
+    table.insert(bhaConns, Players.PlayerAdded:Connect(watchBha))
+    table.insert(bhaConns, Players.PlayerRemoving:Connect(unbindBha))
+
+    local bha = EspLib.Table.bha
+    Sections.Esp:Toggle({
+        Name = 'bha chams'; Flag = 'espbhachams'; Default = bha.Enabled;
+        Callback = function(v) bha.Enabled = v end
+    })
+    Sections.Esp:Label({Name = 'bha color'}):Colorpicker({
+        Name = 'bha color'; Flag = 'espbhacolor'; Default = bha.Color;
+        Callback = function(v) bha.Color = v end
+    })
+    Sections.Esp:Slider({
+        Name = 'bha transparency'; Flag = 'espbhatransparency';
+        Min = 0; Max = 1; Default = bha.Transparency; Decimals = 2;
+        Callback = function(v) bha.Transparency = v end
+    })
+    Sections.Esp:Slider({
+        Name = 'bha padding'; Flag = 'espbhapadding';
+        Min = 0; Max = 1; Default = bha.SizePadding; Decimals = 2;
+        Callback = function(v) bha.SizePadding = v end
+    })
+    Sections.Esp:Toggle({
+        Name = 'bha on top'; Flag = 'espbhaontop'; Default = bha.AlwaysOnTop;
+        Callback = function(v) bha.AlwaysOnTop = v end
+    })
+    Sections.Esp:Dropdown({
+        Name = 'bha shading'; Flag = 'espbhashading';
+        Items = { 'XRayShaded', 'XRayShadedInset', 'OuterShaded', 'OnTop' };
+        Default = 'XRayShaded';
+        Callback = function(v)
+            bha.Shading = Enum.AdornShading[v] or Enum.AdornShading.XRayShaded
+        end
+    })
+
+    local function parseNames(value)
+        local list = {}
+        for name in tostring(value or ""):gmatch("[^,]+") do
+            name = name:match("^%s*(.-)%s*$")
+            if name ~= "" then list[name] = true end
+        end
+        return list
+    end
+
+    local EspObjectNames = {
+        Items = { "Keycard", "Wrench", "Plank", "Brush", "Soda", "Chips", "Canteen Food", "Money", "Ammo" },
+        Containers = { "Drawer", "Locker", "Trash Can", "Desk", "Cabinet" },
+        Corpses = { "Corpse", "Body", "Dead Body" },
+        Extracts = { "Extract", "Extraction", "Escape" },
+        Landmines = { "Landmine", "Mine" },
+        Vehicles = { "Car", "Truck", "Van", "Helicopter", "Boat" },
+    }
+    local EspAiNames = {}
+
+    for category, data in EspLib.Table.Objects do
+        Sections.Esp:Toggle({
+            Name = 'obj ' .. category:lower(); Flag = 'espobj' .. category;
+            Default = data.Enabled;
+            Callback = function(v) data.Enabled = v end
+        })
+        Sections.Esp:Label({Name = 'obj color ' .. category}):Colorpicker({
+            Name = 'obj color ' .. category; Flag = 'espobjcolor' .. category;
+            Default = data.Color;
+            Callback = function(v) data.Color = v end
+        })
+        Sections.Esp:Slider({
+            Name = 'obj dist ' .. category; Flag = 'espobjdist' .. category;
+            Min = 50; Max = 5000; Default = data.Distance; Decimals = 0;
+            Callback = function(v) data.Distance = v end
+        })
+        Sections.Esp:Toggle({
+            Name = 'obj contents ' .. category; Flag = 'espobjcontents' .. category;
+            Default = data.Contents == true;
+            Callback = function(v) data.Contents = v end
+        })
+        Sections.Esp:Textbox({
+            Name = 'obj names ' .. category; Flag = 'espobjnames' .. category;
+            Default = table.concat(EspObjectNames[category] or {}, ",");
+            Placeholder = 'comma separated names'; Finished = true;
+            Callback = function(v) EspObjectNames[category] = parseNames(v) end
+        })
+    end
+
+    Sections.Esp:Toggle({
+        Name = 'ai markers'; Flag = 'espaion'; Default = EspLib.Table.Ai.Enabled;
+        Callback = function(v) EspLib.Table.Ai.Enabled = v end
+    })
+    Sections.Esp:Slider({
+        Name = 'ai dist'; Flag = 'espaidist';
+        Min = 50; Max = 5000; Default = EspLib.Table.Ai.Distance; Decimals = 0;
+        Callback = function(v) EspLib.Table.Ai.Distance = v end
+    })
+    Sections.Esp:Textbox({
+        Name = 'ai names'; Flag = 'espanames';
+        Default = ''; Placeholder = 'comma separated model names'; Finished = true;
+        Callback = function(v) EspAiNames = parseNames(v) end
+    })
+    Sections.Esp:Button({
+        Name = 'clear object / ai markers';
+        Callback = function()
+            for obj in pairs(EspLib.Objects) do EspLib:RemoveObject(obj) end
+            for model, entry in pairs(EspLib.Cache) do
+                if not entry.Player then EspLib:Remove(model) end
+            end
+        end
+    })
+
+    -- Rescan twice a second instead of per frame: GetDescendants is the only
+    -- expensive part, and the existing AncestryChanged hooks handle removals.
+    local espScanAt = 0
+    RunService.Heartbeat:Connect(function()
+        local now = os.clock()
+        if now - espScanAt < 0.5 then return end
+        espScanAt = now
+
+        local aiOn = EspLib.Table.Ai.Enabled
+        local names, matched = {}, false
+        for category, data in EspLib.Table.Objects do
+            if data.Enabled then
+                local set = EspObjectNames[category]
+                if type(set) == "table" then
+                    for name in pairs(set) do
+                        names[name] = category
+                        matched = true
+                    end
+                end
+            end
+        end
+        if not matched and not aiOn then return end
+
+        local counts = {}
+        for _, obj in workspace:GetDescendants() do
+            local category = names[obj.Name]
+            if category then
+                if obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Attachment") then
+                    counts[category] = (counts[category] or 0) + 1
+                    if counts[category] <= 60 then
+                        pcall(function() EspLib:AddObject(obj, category, obj.Name) end)
+                    end
+                end
+            elseif aiOn and obj:IsA("Model") and EspAiNames[obj.Name] then
+                pcall(function() EspLib:AddModel(obj) end)
+            end
+        end
+    end)
+end
 
 
 -- ==========================================
@@ -6847,6 +8073,39 @@ Sections.movement:Toggle({
                 return seat.AssemblyRootPart or seat
             end
 
+            -- Separate ground-driving speed. "car fly speed" only feeds the
+            -- BodyVelocity while flying; this one changes the VehicleSeat's own
+            -- MaxSpeed so normal driving goes faster. 0 leaves the game's value
+            -- alone. Starting flight puts the original MaxSpeed back so the game's
+            -- car controller cannot cap the fly velocity.
+            local CarSpeed = {
+                Speed = 0,
+                Seat = nil,
+                OriginalMaxSpeed = nil,
+            }
+
+            local function clearCarSpeed()
+                local seat = CarSpeed.Seat
+                if seat and seat.Parent and CarSpeed.OriginalMaxSpeed ~= nil then
+                    seat.MaxSpeed = CarSpeed.OriginalMaxSpeed
+                end
+                CarSpeed.Seat = nil
+                CarSpeed.OriginalMaxSpeed = nil
+            end
+
+            local function applyCarSpeed(seat)
+                if CarSpeed.Speed <= 0 or not seat or not seat:IsA("VehicleSeat") then
+                    clearCarSpeed()
+                    return
+                end
+                if CarSpeed.Seat ~= seat then
+                    clearCarSpeed()
+                    CarSpeed.Seat = seat
+                    CarSpeed.OriginalMaxSpeed = seat.MaxSpeed
+                end
+                seat.MaxSpeed = CarSpeed.Speed
+            end
+
             -- Live world position of the car. The seat is welded to the chassis, so
             -- it always tracks the car; the character root (welded to the seat) is
             -- only a fallback for the odd frame where the seat is not streamed yet.
@@ -6946,8 +8205,14 @@ Sections.movement:Toggle({
             RunService.Heartbeat:Connect(function(dt)
                 if not CarFly.Enabled then
                     if bodyVel then stopCarFly() end
+                    -- Not flying: keep our driving speed on the seat we are in.
+                    applyCarSpeed(seatedSeat())
                     return
                 end
+
+                -- Flying: restore the game's own speed so it cannot cap the fly
+                -- BodyVelocity.
+                clearCarSpeed()
 
                 local seat = seatedSeat()
                 local root = seatedRoot(seat)
@@ -7027,7 +8292,12 @@ Sections.movement:Toggle({
                 Default = false;
                 Callback = function(v)
                     CarFly.Enabled = v
-                    if not v then stopCarFly() end
+                    if v then
+                        clearCarSpeed()
+                    else
+                        stopCarFly()
+                        applyCarSpeed(seatedSeat())
+                    end
                 end
             })
 
@@ -7040,6 +8310,25 @@ Sections.movement:Toggle({
                 Decimals = 1;
                 Callback = function(v)
                     CarFly.Speed = v
+                end
+            })
+
+            Sections.movement:Slider({
+                Name = 'car speed';
+                Flag = 'carspeed';
+                Min = 0;
+                Max = 400;
+                Default = 0;
+                Decimals = 1;
+                -- 0 keeps the game's own VehicleSeat speed. Above 0 it sets the
+                -- seat's MaxSpeed, and only while car fly is off.
+                Callback = function(v)
+                    CarSpeed.Speed = v
+                    if v <= 0 then
+                        clearCarSpeed()
+                    elseif not CarFly.Enabled then
+                        applyCarSpeed(seatedSeat())
+                    end
                 end
             })
 
@@ -9785,6 +11074,1339 @@ do
         Flag = 'killfeedduration';
         Min = 2; Max = 15; Default = 6; Decimals = 0.5;
         Callback = function(v) KillFeed.Duration = v end
+    })
+end
+--#endregion
+
+
+--#region status bars
+-- Small local bars for the two things that are otherwise invisible: the result
+-- of the latest origin-manip scan and the current weapon reload. Both read only
+-- local state, so nothing here replicates.
+do
+    local StatusEnv = (type(getgenv) == "function" and getgenv()) or _G
+
+    local Bar = {
+        Manip = true,
+        Reload = true,
+        ReloadTime = 2,
+        Hold = 0.8,
+    }
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "NegrohaxStatusBars"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 105
+    gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    local function makeRow(name, y, color)
+        local container = Instance.new("Frame")
+        container.Name = name
+        container.Size = UDim2.fromOffset(260, 42)
+        container.Position = UDim2.new(0.5, -130, 0, y)
+        container.BackgroundTransparency = 1
+        container.Parent = gui
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, 0, 0, 15)
+        label.BackgroundTransparency = 1
+        label.Text = name
+        label.TextColor3 = Color3.new(1, 1, 1)
+        label.TextStrokeTransparency = 0.4
+        label.TextStrokeColor3 = Color3.new(0, 0, 0)
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 12
+        label.Parent = container
+
+        local outline = Instance.new("Frame")
+        outline.Position = UDim2.fromOffset(0, 17)
+        outline.Size = UDim2.fromOffset(260, 12)
+        outline.BackgroundColor3 = Color3.fromRGB(220, 220, 220)
+        outline.BorderSizePixel = 0
+        outline.Parent = container
+
+        local background = Instance.new("Frame")
+        background.Position = UDim2.fromOffset(1, 1)
+        background.Size = UDim2.new(1, -2, 1, -2)
+        background.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+        background.BorderSizePixel = 0
+        background.ClipsDescendants = true
+        background.Parent = outline
+
+        local fill = Instance.new("Frame")
+        fill.Size = UDim2.new(0, 0, 1, 0)
+        fill.BackgroundColor3 = color
+        fill.BorderSizePixel = 0
+        fill.Parent = background
+
+        local status = Instance.new("TextLabel")
+        status.Position = UDim2.fromOffset(0, 30)
+        status.Size = UDim2.new(1, 0, 0, 12)
+        status.BackgroundTransparency = 1
+        status.Text = "idle"
+        status.TextColor3 = Color3.new(1, 1, 1)
+        status.TextStrokeTransparency = 0.4
+        status.TextStrokeColor3 = Color3.new(0, 0, 0)
+        status.Font = Enum.Font.Gotham
+        status.TextSize = 11
+        status.Parent = container
+
+        return container, fill, status
+    end
+
+    local manipRow, manipFill, manipText = makeRow(
+        "manip bar", 130, Color3.fromRGB(45, 145, 255))
+    local reloadRow, reloadFill, reloadText = makeRow(
+        "reload bar", 180, Color3.fromRGB(80, 220, 140))
+
+    local reloadActive = false
+    local reloadStart = 0
+    local reloadEnd = 0
+
+    RunService.RenderStepped:Connect(function()
+        local now = os.clock()
+
+        -- Manip: published by findminoffset in the combat scope.
+        if Bar.Manip and type(StatusEnv.ManipBarGet) == "function" then
+            local progress, status, at = StatusEnv.ManipBarGet()
+            local visible = now - (at or 0) < Bar.Hold
+            manipRow.Visible = visible
+            if visible then
+                local p = math.clamp(progress or 0, 0, 1)
+                manipFill.Size = UDim2.new(p, 0, 1, 0)
+                manipText.Text = string.format("%s  %.0f%%", tostring(status), p * 100)
+                local color = Color3.fromRGB(45, 145, 255)
+                if status == "found" or status == "clear" then
+                    color = Color3.fromRGB(80, 220, 140)
+                elseif status == "failed" then
+                    color = Color3.fromRGB(255, 90, 120)
+                end
+                manipFill.BackgroundColor3 = color
+            end
+        else
+            manipRow.Visible = false
+        end
+
+        -- Reload: detect the game's Local_ReloadSession edges on the held tool.
+        if Bar.Reload then
+            local character = LocalPlayer.Character
+            local tool = character and character:FindFirstChildOfClass("Tool")
+            local session = 0
+            if tool then session = tool:GetAttribute("Local_ReloadSession") or 0 end
+            if session ~= 0 and not reloadActive then
+                reloadActive = true
+                reloadStart = now
+                reloadEnd = 0
+            elseif session == 0 and reloadActive then
+                reloadActive = false
+                reloadEnd = now
+            end
+
+            local p
+            if reloadActive then
+                p = math.clamp((now - reloadStart) / math.max(Bar.ReloadTime, 0.05), 0, 1)
+            elseif reloadEnd > 0 then
+                p = math.clamp(1 - (now - reloadEnd) / Bar.Hold, 0, 1)
+            else
+                p = 0
+            end
+            reloadRow.Visible = p > 0
+            reloadFill.Size = UDim2.new(p, 0, 1, 0)
+            reloadText.Text = string.format(
+                "%s  %.0f%%", reloadActive and "reloading" or "ready", p * 100)
+        else
+            reloadRow.Visible = false
+        end
+    end)
+
+    Sections.gunmods:Toggle({
+        Name = 'manip bar';
+        Flag = 'manipbar';
+        Default = true;
+        Callback = function(v) Bar.Manip = v end;
+    })
+    Sections.gunmods:Toggle({
+        Name = 'reload bar';
+        Flag = 'reloadbar';
+        Default = true;
+        Callback = function(v) Bar.Reload = v end;
+    })
+    Sections.gunmods:Slider({
+        Name = 'reload bar time (s)';
+        Flag = 'reloadbartime';
+        Min = 0.1; Max = 10; Default = 2; Decimals = 0.1;
+        Callback = function(v) Bar.ReloadTime = v end;
+    })
+end
+--#endregion
+
+
+--#region force kick
+-- Ported from the standalone ForceKick script. Everything is scoped here so
+-- none of its locals collide with the main script. Target selection uses the
+-- same dropdown pattern as the whitelist / blacklist lists.
+do
+    local FKTween = game:GetService("TweenService")
+    local FKEnv = (type(getgenv) == "function" and getgenv()) or _G
+    local FKNotifyGui
+    local FKNotifyStack
+    local FKTargetName = ''
+
+    local function FKEnsureNotify()
+        if FKNotifyGui and FKNotifyGui.Parent then return end
+        FKNotifyGui = Instance.new("ScreenGui")
+        FKNotifyGui.Name = "NegrohaxForceKickNotify"
+        FKNotifyGui.ResetOnSpawn = false
+        FKNotifyGui.IgnoreGuiInset = true
+        FKNotifyGui.DisplayOrder = 120
+        FKNotifyGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+        FKNotifyStack = Instance.new("Frame")
+        FKNotifyStack.Size = UDim2.new(0.75, 0, 0, 180)
+        FKNotifyStack.Position = UDim2.new(0.125, 0, 1, -200)
+        FKNotifyStack.BackgroundTransparency = 1
+        FKNotifyStack.Parent = FKNotifyGui
+
+        local layout = Instance.new("UIListLayout")
+        layout.FillDirection = Enum.FillDirection.Vertical
+        layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+        layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+        layout.Padding = UDim.new(0, 3)
+        layout.Parent = FKNotifyStack
+    end
+
+    local function FKNotify(title, text, duration)
+        duration = duration or 4
+        FKEnsureNotify()
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, 0, 0, 22)
+        label.BackgroundTransparency = 1
+        label.RichText = true
+        label.Text = string.format(
+            '<font color="#B0B0B0">[%s]</font> %s', tostring(title), tostring(text))
+        label.TextColor3 = Color3.fromRGB(255, 255, 255)
+        label.TextStrokeTransparency = 0.35
+        label.TextStrokeColor3 = Color3.new(0, 0, 0)
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 16
+        label.TextXAlignment = Enum.TextXAlignment.Center
+        label.Parent = FKNotifyStack
+        task.delay(duration, function()
+            if label.Parent then label:Destroy() end
+        end)
+    end
+
+    local function FKRoot()
+        local character = LocalPlayer.Character
+        return character and character:FindFirstChild("HumanoidRootPart")
+    end
+
+    local function _FKHumanoid()
+        local character = LocalPlayer.Character
+        return character and character:FindFirstChildOfClass("Humanoid")
+    end
+
+    local function FKSetSimRadius()
+        local env = (type(getgenv) == "function" and getgenv()) or _G
+        local sethidden = env.sethiddenproperty or _G.sethiddenproperty or sethiddenproperty
+        local setsim = env.setsimulationradius or _G.setsimulationradius or setsimulationradius
+        if typeof(sethidden) == "function" then
+            pcall(sethidden, LocalPlayer, "SimulationRadius", 1e9)
+            pcall(sethidden, LocalPlayer, "MaximumSimulationRadius", 1e9)
+        end
+        if typeof(setsim) == "function" then pcall(setsim, 1e9) end
+    end
+
+    local function FKHasCar(cars)
+        return not (cars and cars:FindFirstChild("Squad"))
+    end
+
+    local function _FKNetworkOwned(part)
+        local env = (type(getgenv) == "function" and getgenv()) or _G
+        local check = env.isnetworkowner or _G.isnetworkowner or isnetworkowner
+        if typeof(check) ~= "function" then return true end
+        local deadline = os.clock() + 2
+        while os.clock() < deadline do
+            local success, owned = pcall(check, part)
+            if success and owned then return true end
+            task.wait()
+        end
+        return false
+    end
+
+    local KICK_ANIM_ID = "rbxassetid://148840371"
+    local KICK_ANIM_TIME = 0.19
+    local fkEnabled = false
+    local _fkRunning = false
+    local fkOriginalCF
+    local fkRespawnConn
+    local fkStop = false
+    local fkHoldReturn = false
+    local fkLoopActive = false
+    local fkKickCount = 0
+    local FKSetup
+
+    local function FKTargetCar(player)
+        local character = player and player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local seat = humanoid and humanoid.SeatPart
+        if not seat or not (seat:IsA("VehicleSeat") or seat:IsA("Seat")) then
+            return nil, nil
+        end
+        local model = seat:FindFirstAncestorOfClass("Model")
+        while model and model.Parent and model.Parent:IsA("Model") and model.Parent ~= workspace do
+            model = model.Parent
+        end
+        return model, seat
+    end
+
+    local function FKPassengerSeat(model, driverSeat)
+        local fallback
+        for _, item in ipairs(model:GetDescendants()) do
+            if item ~= driverSeat
+                and (item:IsA("Seat") or item:IsA("VehicleSeat"))
+                and not item.Occupant and not item.Disabled then
+                if item:IsA("Seat") and not item:IsA("VehicleSeat") then return item end
+                fallback = fallback or item
+            end
+        end
+        return fallback
+    end
+
+    local function FKReturnToStart(character)
+        if not fkOriginalCF then return end
+        local root = character:WaitForChild("HumanoidRootPart", 8)
+        local humanoid = character:WaitForChild("Humanoid", 8)
+        if not root or not humanoid then return end
+        local started = os.clock()
+        fkHoldReturn = true
+        -- Only guard the first moment of the respawn. The kick loop clears
+        -- fkHoldReturn before it drives, so this can never fight the seat sat.
+        while fkEnabled and fkHoldReturn
+            and os.clock() - started < 1.2 and humanoid.Health > 0
+        do
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+            root.CFrame = fkOriginalCF
+            task.wait()
+        end
+        fkHoldReturn = false
+    end
+
+    local function FKDoCarKickOnce(target)
+        local myChar = LocalPlayer.Character
+        local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        if not (myChar and myHum and myRoot) or myHum.Health <= 0 then return false end
+
+        -- The target can be flung out of their car between kicks. Give it a
+        -- short window to reappear instead of failing the whole cycle instantly.
+        local car, driverSeat
+        local carDeadline = os.clock() + 1.5
+        repeat
+            car, driverSeat = FKTargetCar(target)
+            if not car then task.wait(0.1) end
+        until car or os.clock() > carDeadline or not fkEnabled or fkStop
+        if not car then return false end
+        local passengerSeat = FKPassengerSeat(car, driverSeat)
+        if not passengerSeat then return false end
+
+        local started = os.clock()
+        while fkEnabled
+            and not fkStop
+            and LocalPlayer.Character == myChar
+            and myHum.Health > 0
+            and myHum.SeatPart ~= passengerSeat
+            and os.clock() - started < 3.2
+        do
+            pcall(function()
+                -- Anti-kick defenses on the target disable abused seats, so keep
+                -- re-enabling ours while we try to sit.
+                passengerSeat.Disabled = false
+                myRoot.CFrame = passengerSeat.CFrame * CFrame.new(0, 2, 0)
+                passengerSeat:Sit(myHum)
+            end)
+            task.wait()
+        end
+        if not fkEnabled or myHum.SeatPart ~= passengerSeat then return false end
+
+        local track
+        pcall(function()
+            local animation = Instance.new("Animation")
+            animation.AnimationId = KICK_ANIM_ID
+            track = myHum:LoadAnimation(animation)
+            track.Looped = true
+            track:Play()
+        end)
+        task.wait(KICK_ANIM_TIME)
+        pcall(function()
+            if track then track:Stop() end
+            myHum.Health = 0
+            myChar:BreakJoints()
+        end)
+        return true
+    end
+
+    local function FKWaitForUsable(timeout)
+        local deadline = os.clock() + (timeout or 4)
+        while os.clock() < deadline and fkEnabled and not fkStop do
+            local character = LocalPlayer.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+            if root and humanoid and humanoid.Health > 0 then
+                return character, humanoid, root
+            end
+            task.wait(0.1)
+        end
+        return nil, nil, nil
+    end
+
+    local function FKFindTarget()
+        if not FKTargetName or FKTargetName == '' then
+            return nil, 'No player selected'
+        end
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and player.Name == FKTargetName then
+                return player
+            end
+        end
+        return nil, 'Player not found'
+    end
+
+    local function FKKick()
+        if fkLoopActive then return end
+        local player, err = FKFindTarget()
+        if not player then
+            FKNotify("Kick", err or "Player not found", 5)
+            return
+        end
+        if player == LocalPlayer then
+            FKNotify("Kick", "Can't kick yourself", 4)
+            return
+        end
+
+        fkEnabled = false
+        task.wait(0.15)
+        local myRoot = FKRoot()
+        if myRoot then fkOriginalCF = myRoot.CFrame end
+        fkEnabled = true
+        fkKickCount = 0
+        FKNotify("Kick", "Car-kicking " .. (player.DisplayName or player.Name), 4)
+
+        if fkRespawnConn then
+            fkRespawnConn:Disconnect()
+            fkRespawnConn = nil
+        end
+        fkRespawnConn = LocalPlayer.CharacterAdded:Connect(function(newChar)
+            if fkEnabled then FKReturnToStart(newChar) end
+        end)
+
+        fkLoopActive = true
+        task.spawn(function()
+            while fkEnabled and not fkStop and player.Parent == Players do
+                -- Release the respawn hold before trying to drive into the seat.
+                fkHoldReturn = false
+
+                local char = FKWaitForUsable(4)
+                if not char then
+                    task.wait(0.2)
+                    continue
+                end
+
+                _fkRunning = true
+                local ok, result = pcall(FKDoCarKickOnce, player)
+                _fkRunning = false
+
+                if ok and result then
+                    fkKickCount += 1
+                    FKNotify("Kick", string.format("Kick #%d landed", fkKickCount), 2)
+                    -- Let the fresh body finish respawning before the next cycle.
+                    FKWaitForUsable(5)
+                    task.wait(0.35)
+                else
+                    -- The target slipped out of the car or the seat was blocked.
+                    -- Re-run the setup (spawn + fling) instead of stalling here.
+                    if FKSetup and FKSetup() then
+                        task.wait(0.6)
+                    else
+                        task.wait(0.5)
+                    end
+                end
+                task.wait(0.12)
+            end
+            fkEnabled = false
+            _fkRunning = false
+            fkLoopActive = false
+            fkHoldReturn = false
+            FKEnv.NegrohaxFKActive = false
+            if fkRespawnConn then
+                fkRespawnConn:Disconnect()
+                fkRespawnConn = nil
+            end
+        end)
+    end
+
+    FKSetup = function()
+        local player, err = FKFindTarget()
+        if not player then
+            FKNotify("ForceKick", err, 5)
+            return
+        end
+        if fkStop then return end
+
+        local targetChar = player.Character
+        local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
+        if not targetHum then
+            FKNotify("ForceKick", "Couldn't find humanoid", 5)
+            return
+        end
+
+        local cars = workspace:FindFirstChild("CarContainer")
+        if not cars then
+            FKNotify("ForceKick", "CarContainer not found", 5)
+            return
+        end
+
+        if LocalPlayer.Team and LocalPlayer.Team.Name == "Criminals" then
+            pcall(function()
+                ReplicatedStorage.Remotes.RequestTeamChange:InvokeServer(_Teams.Neutral, 1)
+            end)
+        end
+
+        local teamDeadline = os.clock() + 6
+        repeat
+            pcall(function()
+                local event = ReplicatedStorage.Remotes.RequestTeamChange
+                event:InvokeServer(_Teams.Guards, 1)
+                task.wait()
+                event:InvokeServer(_Teams.Inmates, 1)
+            end)
+            task.wait()
+        until fkStop or os.clock() > teamDeadline
+            or (LocalPlayer.Team
+                and (LocalPlayer.Team.Name == "Inmates"
+                    or LocalPlayer.Team.Name == "Guards"))
+        task.wait(0.7)
+
+        local blacklisted = {}
+        for _, v in ipairs(cars:GetChildren()) do
+            if v.Name == "Squad" then blacklisted[v] = true end
+        end
+
+        local hp = FKRoot()
+        if not hp then
+            FKNotify("ForceKick", "No HumanoidRootPart", 5)
+            return
+        end
+
+        local event = ReplicatedStorage.Remotes.InteractWithItem
+        local buttons = workspace:FindFirstChild("Prison_ITEMS")
+        buttons = buttons and buttons:FindFirstChild("buttons")
+        if not buttons then
+            FKNotify("ForceKick", "Buttons not found", 5)
+            return
+        end
+        local children = buttons:GetChildren()
+        local spawner4 = children[4] and children[4]:FindFirstChild("Car Spawner")
+        local spawner5 = children[5] and children[5]:FindFirstChild("Car Spawner")
+        if not spawner4 then
+            FKNotify("ForceKick", "Car spawner not found", 5)
+            return
+        end
+        hp.CFrame = spawner4.CFrame
+
+        local spawned = pcall(function()
+            repeat
+                if fkStop then return end
+                event:InvokeServer(spawner4)
+                if spawner5 then
+                    pcall(function() event:InvokeServer(spawner5) end)
+                end
+
+                local tw = FKTween:Create(hp, TweenInfo.new(0.7),
+                    {CFrame = spawner4.CFrame})
+                tw:Play()
+                tw.Completed:Wait()
+                task.wait(0.1)
+
+                local tw2 = FKTween:Create(hp, TweenInfo.new(0.7),
+                    {CFrame = CFrame.new(589, 98, 2494)})
+                tw2:Play()
+                tw2.Completed:Wait()
+            until fkStop or (function()
+                for _, v in ipairs(cars:GetChildren()) do
+                    if v.Name == "Squad" and not blacklisted[v] then return true end
+                end
+                return false
+            end)()
+        end)
+        if not spawned then
+            FKNotify("ForceKick", "Car spawn failed", 5)
+            return
+        end
+        if fkStop then return end
+
+        local carModel
+        for _, v in ipairs(cars:GetChildren()) do
+            if v.Name == "Squad" and not blacklisted[v] then
+                carModel = v
+                break
+            end
+        end
+        if not carModel or FKHasCar(cars) then
+            FKNotify("ForceKick", "Car disappeared or failed to spawn", 5)
+            return
+        end
+
+        local body = carModel:FindFirstChild("Body")
+        local seat = body and body:FindFirstChild("VehicleSeat")
+        if not body or not seat then
+            FKNotify("ForceKick", "Car body or seat missing", 5)
+            return
+        end
+
+        local parts = {}
+        for _, v in ipairs(body:GetDescendants()) do
+            if v:IsA("BasePart") then parts[#parts + 1] = v end
+        end
+        if #parts == 0 then
+            FKHasCar(cars)
+            return
+        end
+
+        local env = (type(getgenv) == "function" and getgenv()) or _G
+        local sethidden = env.sethiddenproperty or _G.sethiddenproperty or sethiddenproperty
+        local hasInstanceHandle = typeof(InstanceHandle) == "table"
+            or typeof(InstanceHandle) == "function"
+        local rootPart = seat.AssemblyRootPart or seat
+        local FLING = Vector3.new(10000, 10000, 10000)
+        local flingUntil = os.clock() + 3
+
+        -- Pin the car on the target and keep the velocity applied for a window.
+        -- Do NOT wait for network ownership here: if the target owns the seat
+        -- the old ownership gate silently skipped the entire fling.
+        task.spawn(function()
+            while not fkStop and os.clock() < flingUntil and rootPart.Parent do
+                local freshChar = player.Character
+                local freshHum = freshChar
+                    and freshChar:FindFirstChildOfClass("Humanoid")
+                local freshHead = freshChar and freshChar:FindFirstChild("Head")
+                local freshRoot = freshHum and (freshHum.RootPart
+                    or freshChar:FindFirstChild("HumanoidRootPart"))
+                if freshHead and freshRoot then
+                    pcall(function()
+                        rootPart.CFrame = freshHead.CFrame * CFrame.new(0, -1.5, 0.5)
+                        rootPart.AssemblyLinearVelocity = FLING
+                        rootPart.Velocity = FLING
+                    end)
+
+                    -- Wire the seat's physics representation to the target and
+                    -- slam their root directly as a fallback. This is what
+                    -- actually ejects / flings them off the server.
+                    FKSetSimRadius()
+                    pcall(function()
+                        if typeof(sethidden) == "function" then
+                            pcall(sethidden, seat, "PhysicsRepRootPart", freshRoot)
+                            if hasInstanceHandle then
+                                pcall(sethidden, seat, "PhysicsRepRootRef",
+                                    InstanceHandle.new(freshRoot))
+                            end
+                        end
+                        freshRoot.AssemblyLinearVelocity = FLING
+                        freshRoot.Velocity = FLING
+                    end)
+                end
+                task.wait(0.05)
+            end
+        end)
+
+        for _, v in ipairs(parts) do
+            if fkStop or FKHasCar(cars) then return end
+            if v and v.Parent then
+                pcall(function()
+                    v.Velocity = FLING
+                    v.AssemblyLinearVelocity = FLING
+                end)
+            end
+        end
+        return true
+    end
+
+    local function FKForceKick()
+        local player = FKFindTarget()
+        if not player or fkStop then return end
+        if FKSetup() then
+            FKEnv.NegrohaxFKActive = true
+            FKKick()
+        end
+    end
+
+    local function FKUnforceKick()
+        fkStop = true
+        fkEnabled = false
+        _fkRunning = false
+        fkLoopActive = false
+        fkHoldReturn = false
+        FKEnv.NegrohaxFKActive = false
+        if fkRespawnConn then
+            fkRespawnConn:Disconnect()
+            fkRespawnConn = nil
+        end
+        FKNotify("ForceKick", "Stopped", 3)
+    end
+
+    local function FKPlayerNameList()
+        local names = {}
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer then names[#names + 1] = player.Name end
+        end
+        table.sort(names)
+        return names
+    end
+
+    local fkDrop = Sections.exploits:Dropdown({
+        Name = 'force kick target';
+        Flag = 'forcekicktarget';
+        Items = FKPlayerNameList();
+        Multi = false;
+        Default = '';
+        Callback = function(v)
+            FKTargetName = v or ''
+        end;
+    })
+
+    local function FKRefreshList()
+        fkDrop:Refresh(FKPlayerNameList())
+    end
+    Players.PlayerAdded:Connect(FKRefreshList)
+    Players.PlayerRemoving:Connect(function()
+        task.defer(FKRefreshList)
+    end)
+
+    Sections.exploits:Button({
+        Name = 'force kick selected';
+        Callback = function()
+            if not FKTargetName or FKTargetName == '' then
+                FKNotify("ForceKick", "Select a player first", 3)
+                return
+            end
+            fkStop = false
+            task.spawn(FKForceKick)
+        end;
+    })
+    Sections.exploits:Button({
+        Name = 'stop force kick';
+        Callback = function()
+            FKEnv.NegrohaxFKActive = false
+            FKUnforceKick()
+        end;
+    })
+end
+--#endregion
+
+
+--#region anti car kick
+-- Counters the ForceKick pattern: a fresh Squad car gets an extreme part
+-- velocity with our root wired in as its physics root, and an attacker sits in
+-- one of our seats before killing themselves to eject us. Every countermeasure
+-- below is local - no remote calls and nothing replicated.
+do
+    local AntiCarKick = {
+        Enabled = true,
+        TriggerSpeed = 1000,
+        LockTime = 3,
+        Eject = true,
+    }
+    local Env = (type(getgenv) == "function" and getgenv()) or _G
+    local protectedUntil = 0
+    local wasProtected = false
+    local lastScan = 0
+    local savedParts = {}
+    local savedSeats = {}
+
+    local MOVER_CLASSES = {
+        "BodyAngularVelocity", "BodyVelocity", "BodyForce", "BodyThrust",
+        "BodyPosition", "BodyGyro", "RocketPropulsion", "AngularVelocity",
+        "LinearVelocity", "VectorForce", "Torque", "AlignOrientation",
+        "AlignPosition",
+    }
+
+    local function clearMovers(model)
+        if not model then return end
+        for _, d in ipairs(model:GetDescendants()) do
+            for _, class in ipairs(MOVER_CLASSES) do
+                if d:IsA(class) then
+                    d:Destroy()
+                    break
+                end
+            end
+        end
+    end
+
+    local function restore()
+        for part, saved in pairs(savedParts) do
+            if part.Parent then
+                part.CanCollide = saved.CanCollide
+                part.CanTouch = saved.CanTouch
+            end
+            savedParts[part] = nil
+        end
+        for seat, disabled in pairs(savedSeats) do
+            if seat.Parent then seat.Disabled = disabled end
+            savedSeats[seat] = nil
+        end
+    end
+
+    local function engage(badParts, badSeats)
+        protectedUntil = os.clock() + AntiCarKick.LockTime
+        local character = LocalPlayer.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        clearMovers(character)
+        if humanoid then
+            if humanoid.PlatformStand then humanoid.PlatformStand = false end
+            if humanoid:GetState() == Enum.HumanoidStateType.Physics then
+                humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+            end
+        end
+
+        for part in pairs(badParts) do
+            if part.Parent and not savedParts[part] then
+                savedParts[part] = {
+                    CanCollide = part.CanCollide,
+                    CanTouch = part.CanTouch,
+                }
+                part.CanCollide = false
+                part.CanTouch = false
+            end
+        end
+        for seat in pairs(badSeats) do
+            local occupant = seat.Occupant
+            if occupant then
+                pcall(function()
+                    occupant:ChangeState(Enum.HumanoidStateType.GettingUp)
+                end)
+            end
+            if not savedSeats[seat] then
+                savedSeats[seat] = seat.Disabled
+                seat.Disabled = true
+            end
+        end
+    end
+
+    local function scan()
+        if not AntiCarKick.Enabled or Env.NegrohaxFKActive then return end
+        local now = os.clock()
+        if now - lastScan < 0.15 then return end
+        lastScan = now
+        if now < protectedUntil then return end
+
+        local character = LocalPlayer.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+        local cars = workspace:FindFirstChild("CarContainer")
+        if not cars then return end
+
+        local position = root.Position
+        local badParts, badSeats = {}, {}
+        for _, car in ipairs(cars:GetChildren()) do
+            local body = car:FindFirstChild("Body")
+            if not body then continue end
+            for _, item in ipairs(body:GetDescendants()) do
+                if item:IsA("BasePart") then
+                    local velocity = item.AssemblyLinearVelocity
+                    if velocity.Magnitude > AntiCarKick.TriggerSpeed
+                        and (item.Position - position).Magnitude < 60 then
+                        badParts[item] = true
+                    end
+                end
+                if AntiCarKick.Eject
+                    and (item:IsA("Seat") or item:IsA("VehicleSeat")) then
+                    local occupant = item.Occupant
+                    if occupant and occupant.Parent and occupant.Parent ~= character
+                        and Players:GetPlayerFromCharacter(occupant.Parent) then
+                        badSeats[item] = true
+                    end
+                end
+            end
+        end
+
+        if next(badParts) or next(badSeats) then
+            engage(badParts, badSeats)
+        end
+    end
+
+    RunService.Heartbeat:Connect(function()
+        if not AntiCarKick.Enabled then
+            if wasProtected then
+                restore()
+                wasProtected = false
+            end
+            return
+        end
+
+        scan()
+        if os.clock() >= protectedUntil then
+            if wasProtected then
+                restore()
+                wasProtected = false
+            end
+            return
+        end
+
+        wasProtected = true
+        local character = LocalPlayer.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if root then
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            if humanoid.PlatformStand then humanoid.PlatformStand = false end
+            if humanoid:GetState() == Enum.HumanoidStateType.Physics then
+                humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+            end
+        end
+        -- Keep the attacker's car parts non-colliding and their seat disabled
+        -- for the whole window, in case the game restores either property.
+        for part in pairs(savedParts) do
+            if part.Parent then
+                part.CanCollide = false
+                part.CanTouch = false
+            end
+        end
+        for seat in pairs(savedSeats) do
+            if seat.Parent then seat.Disabled = true end
+        end
+    end)
+
+    Sections.exploits:Toggle({
+        Name = 'anti car kick';
+        Flag = 'anticarkick';
+        Default = true;
+        Callback = function(v)
+            AntiCarKick.Enabled = v
+            if not v and wasProtected then
+                restore()
+                wasProtected = false
+            end
+        end;
+    })
+    Sections.exploits:Toggle({
+        Name = 'anti car kick eject intruders';
+        Flag = 'anticarkickeject';
+        Default = true;
+        Callback = function(v) AntiCarKick.Eject = v end;
+    })
+    Sections.exploits:Slider({
+        Name = 'anti car kick trigger speed';
+        Flag = 'anticarkickspeed';
+        Min = 100; Max = 5000; Default = 1000; Decimals = 100;
+        Callback = function(v) AntiCarKick.TriggerSpeed = v end;
+    })
+    Sections.exploits:Slider({
+        Name = 'anti car kick hold (s)';
+        Flag = 'anticarkicktime';
+        Min = 0.5; Max = 10; Default = 3; Decimals = 0.5;
+        Callback = function(v) AntiCarKick.LockTime = v end;
+    })
+end
+--#endregion
+
+
+--#region auto guns
+-- Grabs the AK-47 and Remington 870 from the prison armory, then returns you
+-- to where you started. Adapted from the standalone AutoG script; everything is
+-- scoped here so none of its locals collide with the main script. Adds
+-- auto-stop, retries, status notifications and configurable delays.
+do
+    local AG = {
+        Running = false,
+        AutoStop = true,
+        RetryDelay = 0.05,
+        ReturnDelay = 0.5,
+        StartDelay = 0.5,
+        NeutralWait = 0.1,
+        AKName = 'AK-47',
+        R870Name = 'Remington 870',
+        Notify = true,
+    }
+    local AGEnv = (type(getgenv) == 'function' and getgenv()) or _G
+
+    -- Notification GUI (kept separate from ForceKick's notification stack).
+    local AGNotifyGui
+    local AGNotifyStack
+    local function AGEnsureNotify()
+        if AGNotifyGui and AGNotifyGui.Parent then return end
+        AGNotifyGui = Instance.new('ScreenGui')
+        AGNotifyGui.Name = 'NegrohaxAutoGunsNotify'
+        AGNotifyGui.ResetOnSpawn = false
+        AGNotifyGui.IgnoreGuiInset = true
+        AGNotifyGui.DisplayOrder = 121
+        AGNotifyGui.Parent = LocalPlayer:WaitForChild('PlayerGui')
+
+        AGNotifyStack = Instance.new('Frame')
+        AGNotifyStack.Size = UDim2.new(0.6, 0, 0, 120)
+        AGNotifyStack.Position = UDim2.new(0.2, 0, 0, 60)
+        AGNotifyStack.BackgroundTransparency = 1
+        AGNotifyStack.Parent = AGNotifyGui
+
+        local layout = Instance.new('UIListLayout')
+        layout.FillDirection = Enum.FillDirection.Vertical
+        layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+        layout.Padding = UDim.new(0, 3)
+        layout.Parent = AGNotifyStack
+    end
+
+    local function AGNotify(text, duration)
+        if not AG.Notify then return end
+        AGEnsureNotify()
+        local label = Instance.new('TextLabel')
+        label.Size = UDim2.new(1, 0, 0, 22)
+        label.BackgroundTransparency = 1
+        label.Text = string.format('[AutoG] %s', tostring(text))
+        label.TextColor3 = Color3.fromRGB(255, 255, 255)
+        label.TextStrokeTransparency = 0.35
+        label.TextStrokeColor3 = Color3.new(0, 0, 0)
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 16
+        label.TextXAlignment = Enum.TextXAlignment.Center
+        label.Parent = AGNotifyStack
+        task.delay(duration or 3, function()
+            if label.Parent then label:Destroy() end
+        end)
+    end
+
+    local function AGRoot()
+        local character = LocalPlayer.Character
+        return character and character:FindFirstChild('HumanoidRootPart')
+    end
+
+    local function AGHum()
+        local character = LocalPlayer.Character
+        return character and character:FindFirstChildOfClass('Humanoid')
+    end
+
+    local function AGHasGun(name)
+        local ch = LocalPlayer.Character
+        local backpack = LocalPlayer:FindFirstChildOfClass('Backpack')
+        return (backpack and backpack:FindFirstChild(name))
+            or (ch and ch:FindFirstChild(name)) or false
+    end
+
+    local function AGPlayHelper()
+        local humanoid = AGHum()
+        if not humanoid then return end
+        local anim = Instance.new('Animation')
+        anim.AnimationId = 'rbxassetid://180426354'
+        anim.Name = 'HelperAnim'
+        anim.Parent = humanoid
+        local track = humanoid:LoadAnimation(anim)
+        track:Play()
+    end
+
+    local function AGStopAnims()
+        local humanoid = AGHum()
+        if not humanoid then return end
+        for _, track in pairs(humanoid:GetPlayingAnimationTracks()) do
+            track:Stop()
+        end
+    end
+
+    local function AGWaitUsable(timeout)
+        local deadline = os.clock() + (timeout or 5)
+        while os.clock() < deadline and AG.Running do
+            local humanoid = AGHum()
+            local root = AGRoot()
+            if humanoid and root and humanoid.Health > 0 then
+                return humanoid, root
+            end
+            task.wait(0.1)
+        end
+        return nil, nil
+    end
+
+    -- One full pass: grab missing guns then restore the start pose.
+    local function AGPass()
+        -- Wait for backpack.
+        local deadline = os.clock() + 8
+        while AG.Running and not LocalPlayer:FindFirstChildOfClass('Backpack') do
+            if os.clock() > deadline then
+                AGNotify('No backpack found', 3)
+                return false
+            end
+            task.wait(0.5)
+        end
+
+        -- Wait until not Neutral (armory giver refuses Neutral team).
+        while AG.Running and LocalPlayer.Team and LocalPlayer.Team.Name == 'Neutral' do
+            task.wait(AG.NeutralWait)
+        end
+        task.wait(AG.StartDelay)
+
+        local humanoid, root = AGWaitUsable(5)
+        if not humanoid or not root then return false end
+
+        local og = root.CFrame
+        local ogcam = Workspace.CurrentCamera.CFrame
+        local Event = ReplicatedStorage.Remotes.InteractWithItem
+        local giver = Workspace.Prison_ITEMS and Workspace.Prison_ITEMS.giver
+        if not Event or not giver then
+            AGNotify('Armory remotes not found', 3)
+            return false
+        end
+
+        local akMesh = giver:FindFirstChild(AG.AKName)
+        akMesh = akMesh and akMesh:FindFirstChild('Meshes/AK47_7')
+        local r870Folder = giver:GetChildren()[4]
+        local r870Mesh = r870Folder and r870Folder:FindFirstChild('Meshes/r870_2')
+
+        -- AK-47
+        if not AGHasGun(AG.AKName) then
+            if not akMesh then
+                AGNotify('AK-47 giver mesh missing', 3)
+            else
+                AGNotify('Grabbing AK-47', 2)
+                root.CFrame = CFrame.new(-929, 97, 2056)
+                AGPlayHelper()
+                task.wait(0.1)
+                root.CFrame = CFrame.new(-932, 94, 2039)
+                humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+
+                local grabDeadline = os.clock() + 8
+                while AG.Running and not AGHasGun(AG.AKName) do
+                    local currentRoot = AGRoot()
+                    if currentRoot then
+                        currentRoot.CFrame = CFrame.new(-932, 94, 2039)
+                    end
+                    pcall(function() Event:InvokeServer(akMesh) end)
+                    if os.clock() > grabDeadline then
+                        AGNotify('AK-47 grab timed out', 3)
+                        break
+                    end
+                    task.wait(AG.RetryDelay)
+                end
+                AGStopAnims()
+            end
+        end
+
+        -- Remington 870
+        if not AGHasGun(AG.R870Name) then
+            if not r870Mesh then
+                AGNotify('Remington 870 giver mesh missing', 3)
+            else
+                AGNotify('Grabbing Remington 870', 2)
+                local currentRoot = AGRoot()
+                if currentRoot then currentRoot.CFrame = CFrame.new(-929, 97, 2056) end
+                AGPlayHelper()
+                task.wait(0.1)
+                currentRoot = AGRoot()
+                if currentRoot then currentRoot.CFrame = CFrame.new(-939, 94, 2040) end
+                local currentHum = AGHum()
+                if currentHum then currentHum:ChangeState(Enum.HumanoidStateType.Jumping) end
+
+                local grabDeadline = os.clock() + 8
+                while AG.Running and not AGHasGun(AG.R870Name) do
+                    currentRoot = AGRoot()
+                    if currentRoot then currentRoot.CFrame = CFrame.new(-939, 94, 2040) end
+                    pcall(function() Event:InvokeServer(r870Mesh) end)
+                    if os.clock() > grabDeadline then
+                        AGNotify('Remington 870 grab timed out', 3)
+                        break
+                    end
+                    task.wait(AG.RetryDelay)
+                end
+                AGStopAnims()
+            end
+        end
+
+        -- Return to original position.
+        task.wait(AG.ReturnDelay)
+        local finalRoot = AGRoot()
+        if finalRoot then finalRoot.CFrame = og end
+        Workspace.CurrentCamera.CFrame = ogcam
+
+        local gotBoth = AGHasGun(AG.AKName) and AGHasGun(AG.R870Name)
+        if gotBoth then AGNotify('Both guns acquired', 3) end
+        return gotBoth
+    end
+
+    local function AGStart()
+        if AG.Running then return end
+        AG.Running = true
+        AGNotify('Starting', 2)
+        AGEnv.NegrohaxAutoGunsActive = true
+        task.spawn(function()
+            while AG.Running do
+                local ok, gotBoth = pcall(AGPass)
+                if not ok or (AG.AutoStop and gotBoth) then break end
+                task.wait(1)
+            end
+            AG.Running = false
+            AGEnv.NegrohaxAutoGunsActive = false
+            AGNotify('Stopped', 2)
+        end)
+    end
+
+    local function AGStop()
+        AG.Running = false
+        AGEnv.NegrohaxAutoGunsActive = false
+        AGStopAnims()
+        AGNotify('Stopped', 2)
+    end
+
+    -- Public API (backwards compatible with the standalone script).
+    AGEnv.autog = AGStart
+    AGEnv.unautog = AGStop
+    AGEnv.hasgun = AGHasGun
+    AGEnv.autogstatus = function() return AG.Running end
+
+    Sections.exploits:Toggle({
+        Name = 'auto guns';
+        Flag = 'autoguns';
+        Default = false;
+        Callback = function(v)
+            if v then AGStart() else AGStop() end
+        end;
+    })
+    Sections.exploits:Button({
+        Name = 'grab guns once';
+        Callback = function()
+            if AG.Running then
+                AGNotify('Already running', 2)
+                return
+            end
+            AG.Running = true
+            task.spawn(function()
+                pcall(AGPass)
+                AG.Running = false
+            end)
+        end;
+    })
+    Sections.exploits:Toggle({
+        Name = 'auto guns stop when done';
+        Flag = 'autogunsstop';
+        Default = true;
+        Callback = function(v) AG.AutoStop = v end;
+    })
+    Sections.exploits:Toggle({
+        Name = 'auto guns notify';
+        Flag = 'autogunsnotify';
+        Default = true;
+        Callback = function(v) AG.Notify = v end;
+    })
+    Sections.exploits:Slider({
+        Name = 'auto guns retry delay';
+        Flag = 'autogunsretry';
+        Min = 0.01; Max = 0.5; Default = 0.05; Decimals = 0.01;
+        Callback = function(v) AG.RetryDelay = v end;
+    })
+    Sections.exploits:Slider({
+        Name = 'auto guns return delay (s)';
+        Flag = 'autogunsreturn';
+        Min = 0; Max = 3; Default = 0.5; Decimals = 0.1;
+        Callback = function(v) AG.ReturnDelay = v end;
+    })
+end
+--#endregion
+
+
+--#region velocity spoof v2
+-- New approach that does not fight the speed hack:
+--   PreSimulation (before physics) restores the REAL velocity that physics uses.
+--   Heartbeat (after physics) publishes the FAKE velocity for anything sampling
+--   the root after the physics step.
+-- The old version only wrote the fake value on Heartbeat and never restored it,
+-- so the next physics step consumed the fake value and killed your movement.
+do
+    local VS = {
+        Enabled = false,
+        Mode = 'stationary',
+        X = 0, Y = 0, Z = 0,
+    }
+    local savedReal = Vector3.zero
+    local hasSaved = false
+
+    local function VSRoot()
+        local character = LocalPlayer.Character
+        return character and character:FindFirstChild('HumanoidRootPart')
+    end
+
+    local function VSFake(root, real)
+        if VS.Mode == 'custom' then
+            return Vector3.new(VS.X, VS.Y, VS.Z)
+        end
+        -- stationary: report no horizontal speed but keep gravity.
+        return Vector3.new(0, real.Y, 0)
+    end
+
+    -- Restore before physics so movement uses the real velocity.
+    RunService.PreSimulation:Connect(function()
+        if not VS.Enabled then return end
+        if not hasSaved then return end
+        local root = VSRoot()
+        if not root then return end
+        pcall(function()
+            root.AssemblyLinearVelocity = savedReal
+            root.Velocity = savedReal
+        end)
+        hasSaved = false
+    end)
+
+    -- Publish the fake value after physics.
+    RunService.Heartbeat:Connect(function()
+        if not VS.Enabled then return end
+        local root = VSRoot()
+        if not root then return end
+        local character = LocalPlayer.Character
+        local humanoid = character and character:FindFirstChildOfClass('Humanoid')
+        -- Cars own their assembly physics; don't touch the root while seated.
+        if humanoid and humanoid.SeatPart then return end
+
+        local real = root.AssemblyLinearVelocity
+        savedReal = real
+        hasSaved = true
+        local fake = VSFake(root, real)
+        pcall(function()
+            root.AssemblyLinearVelocity = fake
+            root.Velocity = fake
+        end)
+    end)
+
+    Sections.movement:Toggle({
+        Name = 'velocity spoof';
+        Flag = 'velocityspoof';
+        Default = false;
+        Callback = function(v)
+            VS.Enabled = v
+            if not v then hasSaved = false end
+        end;
+    })
+    Sections.movement:Dropdown({
+        Name = 'velocity spoof mode';
+        Flag = 'velocityspoofmode';
+        Items = { 'stationary', 'custom' };
+        Default = 'stationary';
+        Callback = function(v) VS.Mode = v end;
+    })
+    Sections.movement:Slider({
+        Name = 'velocity spoof x';
+        Flag = 'velocityspoofx';
+        Min = -500; Max = 500; Default = 0; Decimals = 1;
+        Callback = function(v) VS.X = v end;
+    })
+    Sections.movement:Slider({
+        Name = 'velocity spoof y';
+        Flag = 'velocityspoofy';
+        Min = -500; Max = 500; Default = 0; Decimals = 1;
+        Callback = function(v) VS.Y = v end;
+    })
+    Sections.movement:Slider({
+        Name = 'velocity spoof z';
+        Flag = 'velocityspoofz';
+        Min = -500; Max = 500; Default = 0; Decimals = 1;
+        Callback = function(v) VS.Z = v end;
     })
 end
 --#endregion
