@@ -2150,8 +2150,8 @@ CONFIG.normalizeToken = function(token)
 end
 
 local DEFAULT_PRESETS = {
-    ["Main Kit"] = "as+refl+blu sr-3m+refl+pb+fold+blu dragunov+acog+pb+blu honeybadger+coy+ergo+blu l96a1+acog+pb+ergo+blu med wrench",
-    ["Full Names"] = "as+Reflex+Blue sr-3m+Reflex+PBS+Fold+Blue dragunov+ACOG+PBS+Blue honeybadger+Coyote+Ergo+Blue l96a1+ACOG+PBS+Ergo+Blue med wrench",
+    ["Main Kit"] = "as+refl+blu sr-3m+refl+pb+fold+blu dragunov+acog+pb+blu honeybadger+coy+ergo+blu l96a1+acog+pb+ergo+blu med wrench defib",
+    ["Full Names"] = "as+Reflex+Blue sr-3m+Reflex+PBS+Fold+Blue dragunov+ACOG+PBS+Blue honeybadger+Coyote+Ergo+Blue l96a1+ACOG+PBS+Ergo+Blue med wrench defib",
 }
 
 -- Default armor for the built-in kits. "ballistic" expands to the vest and
@@ -3194,12 +3194,14 @@ local Combat = {
     RagebotHeld = false,
     RagebotKeyDown = false,
     RagebotClickVim = nil,
+    RagebotVim = nil,
     RagebotReleaseAt = 0,
     RagebotDelay = 80,
     RagebotPart = nil,
     RagebotChar = nil,
     RagebotPoint = nil,
     RagebotNextPick = 0,
+    RagebotCheckAt = 0,
     RagebotActive = false,
     -- Anti vote kick: auto-sends !vkNo when a Town vote kick targets us.
     AntiVK = true,
@@ -3312,6 +3314,7 @@ local Combat = {
     GhostRepair = false,
     GhostRepairDelay = 0.5,
     GhostRepairAt = 0,
+    GhostLastTool = nil,
     -- Combat -> Ghost Med / Repair: client-side anti-knock. Clears the local
     -- Downed flag, disables FallingDown/Ragdoll/PlatformStanding, removes local
     -- ragdoll constraints, re-enables body joints and stands the character back
@@ -3352,6 +3355,9 @@ local Combat = {
     BhopNormal = false,
     BhopNormalHeld = false,
     BhopNormalKeyDown = false,
+    -- Misc movement: head surf key state (keybind toggle/hold/always).
+    HeadSurfHeld = false,
+    HeadSurfKeyDown = false,
     -- Misc: Self Backtrack (saved-position snap back). First key press saves
     -- the character's CFrame; key release (or second press in Toggle mode)
     -- snaps the character back to that saved spot.
@@ -3520,8 +3526,9 @@ local Visuals = {
     -- `hitbox size` studs (original sizes restored when off/unloaded).
     HitboxExpander = false,
     HitboxSize = 2.5,
-    -- Misc: Head Surf. Makes other players' heads collidable locally so the
-    -- player can stand / surf on them (original CanCollide restored on off).
+    -- Misc: Head Surf. Automated overhead glide along ceilings, ramp
+    -- undersides and angled overhangs; velocity is projected onto the surface
+    -- and pressed into it on the physics step so momentum is kept.
     HeadSurf = false,
 }
 
@@ -4403,7 +4410,7 @@ local function wallbangBudget()
         return math.max(Combat.WallpenDistance or 60, 12)
     end
 
-    if Combat.OriginManip == true and Combat.OriginHeld == true then
+    if Combat.OriginManip == true or Combat.OriginHeld == true then
         return math.max(Combat.ManipShift or 8, 1)
     end
 
@@ -5069,11 +5076,13 @@ Combat.backtrackStore = {
     data = setmetatable({}, { __mode = "k" }),
     cap = 32,
     frame = 0,
+    nextAt = 0,
 }
 
 function Combat.resetBacktrack()
     Combat.backtrackStore.data = setmetatable({}, { __mode = "k" })
     Combat.backtrackStore.frame = 0
+    Combat.backtrackStore.nextAt = 0
 end
 
 function Combat.trackBacktrack(now)
@@ -5084,6 +5093,14 @@ function Combat.trackBacktrack(now)
         end
         return
     end
+
+    -- The history is sampled at ~60 Hz instead of every render frame; the ring
+    -- buffer still covers the full backtrack window and this keeps the
+    -- all-player position/CFrame copy off 120+ fps frames.
+    if now - (store.nextAt or 0) < 0.014 then
+        return
+    end
+    store.nextAt = now
 
     local data = store.data
     local cap = store.cap
@@ -5105,7 +5122,11 @@ function Combat.trackBacktrack(now)
                         rec.next = idx
                         rec.t[idx] = now
                         rec.p[idx] = part.Position
-                        rec.c[idx] = part.CFrame
+                        -- Only the root CFrame is read (ghost chams); storing
+                        -- CFrames for every limb was pure allocation churn.
+                        if part.Name == "HumanoidRootPart" then
+                            rec.c[idx] = part.CFrame
+                        end
                         if rec.count < cap then
                             rec.count = rec.count + 1
                         end
@@ -5179,8 +5200,32 @@ function Combat.backtrackPosition(part, now)
     if not Combat.Backtrack then
         return part.Position
     end
-    local cf = Combat.backtrackCFrame(part, now, true)
-    return cf and cf.Position or part.Position
+    local rec = Combat.backtrackStore.data[part]
+    if not rec or rec.count == 0 then
+        return part.Position
+    end
+    now = now or os.clock()
+    if now - (rec.last or 0) > 0.35 then
+        return part.Position
+    end
+    local ms = math.clamp(tonumber(Combat.BacktrackMs) or 200, 0, 300)
+    if ms <= 0 then
+        return part.Position
+    end
+    local want = now - ms / 1000
+    local cap = Combat.backtrackStore.cap
+    local bestPos, bestDiff = nil, math.huge
+    for i = 1, cap do
+        local t = rec.t[i]
+        if t then
+            local diff = math.abs(t - want)
+            if diff < bestDiff then
+                bestDiff = diff
+                bestPos = rec.p and rec.p[i] or nil
+            end
+        end
+    end
+    return bestPos or part.Position
 end
 
 -- ---------------------------------------------------------------------------
@@ -6318,6 +6363,117 @@ local qualityLevelSaved
 local grassParts
 local terrainDecorationSaved
 
+-- No-fog: Town keeps an Atmosphere child on Lighting (and DynamicTime/weather
+-- tweens its Density/Glare/Haze). FogStart/FogEnd alone do not remove that
+-- atmospheric haze, so zero the Atmosphere values too and park an Override
+-- child on it while no fog is on (the same tag Town's time script checks
+-- before tweening). Original values are restored when no fog turns off.
+function Visuals.applyNoFogAtmosphere(enabled)
+    local state = Visuals.noFogAtmo
+    if not enabled then
+        if state then
+            for atmo, rec in pairs(state) do
+                if atmo.Parent == Lighting then
+                    for prop, value in pairs(rec.props or {}) do
+                        pcall(function()
+                            atmo[prop] = value
+                        end)
+                    end
+                end
+                if rec.override and rec.override.Parent then
+                    pcall(function()
+                        rec.override:Destroy()
+                    end)
+                end
+            end
+            Visuals.noFogAtmo = nil
+        end
+        return
+    end
+
+    if not state then
+        state = {}
+        Visuals.noFogAtmo = state
+    end
+    for atmo in pairs(state) do
+        if atmo.Parent ~= Lighting then
+            state[atmo] = nil
+        end
+    end
+
+    for _, child in ipairs(Lighting:GetChildren()) do
+        if child:IsA("Atmosphere") then
+            if Visuals.hookNoFogAtmosphere then
+                Visuals.hookNoFogAtmosphere(child)
+            end
+            local rec = state[child]
+            if not rec then
+                local props = {}
+                for _, prop in ipairs({ "Density", "Glare", "Haze" }) do
+                    props[prop] = child[prop]
+                end
+                rec = { props = props, override = nil }
+                state[child] = rec
+            end
+            if child:FindFirstChild("Override") == nil then
+                local override = Instance.new("BoolValue")
+                override.Name = "Override"
+                override.Value = true
+                override:SetAttribute("NegrohaxNoFogOverride", true)
+                override.Parent = child
+                rec.override = override
+            elseif rec.override and not rec.override.Parent then
+                rec.override = nil
+            end
+            for _, prop in ipairs({ "Density", "Glare", "Haze" }) do
+                if child[prop] ~= 0 then
+                    pcall(function()
+                        child[prop] = 0
+                    end)
+                end
+            end
+        end
+    end
+end
+
+function Visuals.reassertNoFogAtmo(atmo)
+    if Visuals.worldGuardBusy or not Visuals.NoFog then
+        return
+    end
+    if not (atmo and atmo.Parent == Lighting) then
+        return
+    end
+    for _, prop in ipairs({ "Density", "Glare", "Haze" }) do
+        if atmo[prop] ~= 0 then
+            Visuals.worldGuardBusy = true
+            pcall(function()
+                atmo[prop] = 0
+            end)
+            Visuals.worldGuardBusy = false
+        end
+    end
+end
+
+function Visuals.hookNoFogAtmosphere(atmo)
+    if not (atmo and atmo:IsA("Atmosphere")) then
+        return
+    end
+    local tracked = Visuals.noFogAtmoHooks
+    if not tracked then
+        tracked = setmetatable({}, { __mode = "k" })
+        Visuals.noFogAtmoHooks = tracked
+    end
+    if tracked[atmo] then
+        return
+    end
+    tracked[atmo] = true
+    for _, prop in ipairs({ "Density", "Glare", "Haze" }) do
+        Library:Connect(atmo:GetPropertyChangedSignal(prop), function()
+            Visuals.reassertNoFogAtmo(atmo)
+        end)
+    end
+end
+
 local function applyWorld()
     Visuals.worldGuardBusy = true
     if not (Visuals.Fullbright or Visuals.NoFog or Visuals.LowGraphics or Visuals.NightMode) then
@@ -6349,6 +6505,7 @@ local function applyWorld()
             qualityLevelSaved = nil
         end
 
+        Visuals.applyNoFogAtmosphere(false)
         Visuals.worldGuardBusy = false
         return
     end
@@ -6443,6 +6600,10 @@ local function applyWorld()
         target.FogEnd = 1e6
         target.FogStart = 1e6
     end
+    -- Keep Atmosphere haze/glare suppressed while no fog is on, and restore
+    -- the saved Atmosphere values if it was turned off while another world
+    -- override is still active.
+    Visuals.applyNoFogAtmosphere(Visuals.NoFog == true)
 
     for property, value in pairs(target) do
         if Lighting[property] ~= value then
@@ -7049,6 +7210,22 @@ CONFIG.GrassTokens = {
     "grass", "bush", "plant", "weed", "foliage", "fern", "shrub", "hedge",
 }
 
+-- Low graphics also strips tree leaves (the canopy mesh parts) and turns the
+-- terrain grass material into plain green; these tokens identify leaf parts.
+CONFIG.LeafTokens = {
+    "leaf", "leaves", "canopy", "frond", "needle",
+}
+
+function Visuals.isLeafPartName(name)
+    local lower = tostring(name):lower()
+    for _, token in ipairs(CONFIG.LeafTokens) do
+        if lower:find(token, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
 local function isGrassName(name)
     local lower = name:lower()
     for _, token in ipairs(CONFIG.GrassTokens) do
@@ -7087,8 +7264,9 @@ end
 
 local function applyGrass()
     local terrain = Workspace:FindFirstChildOfClass("Terrain")
+    local wantGrass = Visuals.NoGrass == true or Visuals.LowGraphics == true
 
-    if Visuals.NoGrass then
+    if wantGrass then
         if terrain then
             if terrainDecorationSaved == nil then
                 terrainDecorationSaved = terrain.Decoration
@@ -7107,27 +7285,98 @@ local function applyGrass()
                 end)
             end
         end
+    else
+        if grassParts then
+            for part, transparency in pairs(grassParts) do
+                if part.Parent then
+                    pcall(function()
+                        part.Transparency = transparency
+                    end)
+                end
+            end
+            grassParts = nil
+        end
 
-        return
+        if terrain and terrainDecorationSaved ~= nil then
+            local saved = terrainDecorationSaved
+            terrainDecorationSaved = nil
+            pcall(function()
+                terrain.Decoration = saved
+            end)
+        end
     end
 
-    if grassParts then
-        for part, transparency in pairs(grassParts) do
-            if part.Parent then
+    -- Low graphics extras: plain green terrain grass (no high-detail grass
+    -- decoration) and hide all tree-leaf parts while keeping trunks/stands.
+    local gfxState = Visuals.lowGfxState
+    if Visuals.LowGraphics == true then
+        if not gfxState then
+            gfxState = { leaves = {}, terrainColors = {}, leavesDone = false, terrainDone = false }
+            Visuals.lowGfxState = gfxState
+        end
+
+        if not gfxState.leavesDone then
+            gfxState.leavesDone = true
+            for _, descendant in ipairs(Workspace:GetDescendants()) do
+                if descendant:IsA("BasePart")
+                    and Visuals.isLeafPartName(descendant.Name)
+                    and not isProtected(descendant) then
+                    if gfxState.leaves[descendant] == nil then
+                        gfxState.leaves[descendant] = descendant.Transparency
+                        pcall(function()
+                            descendant.Transparency = 1
+                        end)
+                    end
+                end
+            end
+        end
+
+        if terrain and gfxState.terrain ~= terrain then
+            gfxState.terrain = terrain
+            gfxState.terrainDone = false
+            gfxState.terrainColors = {}
+        end
+        if terrain and not gfxState.terrainDone then
+            gfxState.terrainDone = true
+            local materials = { Enum.Material.Grass }
+            local okLeafy, leafy = pcall(function()
+                return Enum.Material.LeafyGrass
+            end)
+            if okLeafy and leafy then
+                table.insert(materials, 1, leafy)
+            end
+            local plainGreen = Color3.fromRGB(78, 154, 70)
+            for _, material in ipairs(materials) do
+                local okGet, oldColor = pcall(function()
+                    return terrain:GetMaterialColor(material)
+                end)
+                if okGet then
+                    gfxState.terrainColors[material] = oldColor
+                    pcall(function()
+                        terrain:SetMaterialColor(material, plainGreen)
+                    end)
+                end
+            end
+        end
+    elseif gfxState then
+        if gfxState.leaves then
+            for part, transparency in pairs(gfxState.leaves) do
+                if part.Parent then
+                    pcall(function()
+                        part.Transparency = transparency
+                    end)
+                end
+            end
+        end
+        local restoreTerrain = gfxState.terrain
+        if restoreTerrain and restoreTerrain.Parent and gfxState.terrainColors then
+            for material, color in pairs(gfxState.terrainColors) do
                 pcall(function()
-                    part.Transparency = transparency
+                    restoreTerrain:SetMaterialColor(material, color)
                 end)
             end
         end
-        grassParts = nil
-    end
-
-    if terrain and terrainDecorationSaved ~= nil then
-        local saved = terrainDecorationSaved
-        terrainDecorationSaved = nil
-        pcall(function()
-            terrain.Decoration = saved
-        end)
+        Visuals.lowGfxState = nil
     end
 end
 
@@ -7632,7 +7881,7 @@ end)
 -- ADS, anything the game consumes), which is why a real key or mouse bind felt
 -- dead. Poll the configured key/mouse directly and drive the feature flag from
 -- the edges instead. Works for keyboard keys and mouse buttons, Hold/Toggle/Always.
-local function pollBind(flagName, heldKey, edgeKey)
+local function pollBind(flagName, heldKey, edgeKey, toggleOverride)
     local flag = Library.Flags and Library.Flags[flagName]
     local keyValue = flag
     local mode = "Hold"
@@ -7672,7 +7921,12 @@ local function pollBind(flagName, heldKey, edgeKey)
     if mode == "Always" then
         Combat[heldKey] = true
     elseif mode == "Toggle" then
-        if down and not wasDown then
+        if toggleOverride then
+            Combat[heldKey] = false
+            if down and not wasDown then
+                toggleOverride()
+            end
+        elseif down and not wasDown then
             Combat[heldKey] = not Combat[heldKey]
         end
     else
@@ -8149,6 +8403,186 @@ function Combat.updateBhopNormal()
     end)
 end
 
+-- Automated head surf: while airborne near an overhead surface (ceiling,
+-- underside of a ramp, angled overhang) the physics step projects the
+-- player's momentum onto the surface plane and adds a small press toward the
+-- surface. The head stays glued to the overhead geometry, WASD/momentum steers
+-- along it, and the speed is kept steady instead of dying on ceiling contact.
+-- No parts are spawned and the character's joints/state are not modified.
+function Combat.resetHeadSurf()
+    Combat.headSurfState = nil
+    if Workspace then
+        for _, part in ipairs(Workspace:GetChildren()) do
+            if part.Name == "TownHeadSurf" then
+                pcall(function()
+                    part:Destroy()
+                end)
+            end
+        end
+    end
+end
+
+function Combat.updateHeadSurf()
+    if Visuals.HeadSurf ~= true and Combat.HeadSurfHeld ~= true then
+        Combat.headSurfState = nil
+        return
+    end
+
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+    local head = char and char:FindFirstChild("Head")
+    if not (char and hum and root and head) then
+        Combat.headSurfState = nil
+        return
+    end
+    if hum.Health <= 0 or hum.Sit then
+        Combat.headSurfState = nil
+        return
+    end
+    if UserInputService:GetFocusedTextBox() then
+        return
+    end
+
+    local okState, stateType = pcall(function()
+        return hum:GetState()
+    end)
+    if okState and (stateType == Enum.HumanoidStateType.Seated
+        or stateType == Enum.HumanoidStateType.Dead
+        or stateType == Enum.HumanoidStateType.Climbing
+        or stateType == Enum.HumanoidStateType.Swimming
+        or stateType == Enum.HumanoidStateType.PlatformStanding
+        or stateType == Enum.HumanoidStateType.Physics) then
+        Combat.headSurfState = nil
+        return
+    end
+
+    local vel = root.AssemblyLinearVelocity
+    local flatVel = Vector3.new(vel.X, 0, vel.Z)
+    local flatSpeed = flatVel.Magnitude
+    local move = hum.MoveDirection
+    local flatMove = Vector3.new(move.X, 0, move.Z)
+    local moving = flatMove.Magnitude > 0.05
+
+    local state = Combat.headSurfState
+    if state and (state.char ~= char or state.hum ~= hum or state.root ~= root) then
+        state = nil
+        Combat.headSurfState = nil
+    end
+    local wasActive = state ~= nil
+
+    local params = Combat.headSurfParams
+    if not params then
+        params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.IgnoreWater = true
+        params.RespectCanCollide = true
+        Combat.headSurfParams = params
+    end
+    params.FilterDescendantsInstances = { char }
+
+    local reach = wasActive and 4.5 or 2.5
+    local maxDistance = head.Size.Y * 0.5 + reach
+    local hit = Workspace:Raycast(head.Position, Vector3.new(0, maxDistance, 0), params)
+    local normal = hit and hit.Normal or nil
+    local ceiling = normal ~= nil and normal.Y <= -0.15
+
+    if not ceiling and wasActive and state.dir then
+        local probeOrigin = head.Position + Vector3.new(state.dir.X, 0, state.dir.Z) * 1.5
+        local probe = Workspace:Raycast(probeOrigin, Vector3.new(0, maxDistance + 1.5, 0), params)
+        if probe and probe.Normal and probe.Normal.Y <= -0.15 then
+            ceiling = true
+            normal = probe.Normal
+        end
+    end
+
+    if not ceiling then
+        if wasActive then
+            local n = state.normal
+            if n then
+                local released = vel - n * vel:Dot(n)
+                if released.Magnitude < 400 then
+                    pcall(function()
+                        root.AssemblyLinearVelocity = released
+                    end)
+                end
+            end
+        end
+        Combat.headSurfState = nil
+        return
+    end
+
+    local airborne = (okState and (stateType == Enum.HumanoidStateType.Jumping
+        or stateType == Enum.HumanoidStateType.Freefall))
+        or hum.FloorMaterial == Enum.Material.Air
+    if not airborne and not wasActive then
+        Combat.headSurfState = nil
+        return
+    end
+
+    -- Movement input keeps you glued/steers along the surface; releasing all
+    -- movement keys drops off cleanly with your tangent momentum restored.
+    if not moving then
+        if state then
+            local n = state.normal
+            if n then
+                local currentVel = root.AssemblyLinearVelocity
+                local released = currentVel - n * currentVel:Dot(n)
+                if released.Magnitude < 400 then
+                    pcall(function()
+                        root.AssemblyLinearVelocity = released
+                    end)
+                end
+            end
+            Combat.headSurfState = nil
+        end
+        return
+    end
+    local dir = flatMove.Unit
+
+    local tangent = dir - normal * dir:Dot(normal)
+    if tangent.Magnitude < 0.05 then
+        Combat.headSurfState = nil
+        return
+    end
+    tangent = tangent.Unit
+
+    local baseSpeed = tonumber(hum.WalkSpeed) or 0
+    if baseSpeed < 1 then
+        baseSpeed = 16
+    end
+    if not state then
+        state = {
+            char = char,
+            hum = hum,
+            root = root,
+            speed = math.max(flatSpeed, baseSpeed, 1),
+            dir = Vector3.new(dir.X, 0, dir.Z),
+            normal = normal,
+            tangent = tangent,
+        }
+        Combat.headSurfState = state
+    else
+        state.dir = Vector3.new(dir.X, 0, dir.Z)
+        if state.dir.Magnitude < 0.05 then
+            state.dir = Vector3.new(tangent.X, 0, tangent.Z)
+        end
+        if state.dir.Magnitude > 0.05 then
+            state.dir = state.dir.Unit
+        end
+        state.normal = normal
+        state.tangent = tangent
+        state.speed = math.max(state.speed or 0, flatSpeed, baseSpeed)
+    end
+
+    state.speed = math.clamp(state.speed or 1, 1, 300)
+    local press = 12
+    local targetVel = tangent * state.speed - normal * press
+    pcall(function()
+        root.AssemblyLinearVelocity = targetVel
+    end)
+end
+
 local function mouseSensitivity()
     local value = LocalPlayer and LocalPlayer:FindFirstChild("MouseSensitivityValue")
     if value and value:IsA("NumberValue") then
@@ -8490,7 +8924,7 @@ local Bullet = {
     -- is just noclip with extra steps. `part -> clock deadline`.
     blocked = setmetatable({}, { __mode = "k" }),
     feetY = nil,
-    Extrap = { data = setmetatable({}, { __mode = "k" }) },
+    Extrap = { data = setmetatable({}, { __mode = "k" }), nextAt = 0 },
 }
 
 -- Extrapolation movement tracker (ragebot / silent aim / aimbot). Kept on Bullet so it does not
@@ -8517,6 +8951,7 @@ do
 
     function Bullet.Extrap.reset()
         Bullet.Extrap.data = setmetatable({}, { __mode = "k" })
+        Bullet.Extrap.nextAt = 0
     end
 
     function Bullet.Extrap.track(now)
@@ -8526,6 +8961,13 @@ do
             end
             return
         end
+
+        -- Velocity/acceleration prediction is smoothed over frames, so a
+        -- ~60 Hz sampling rate is plenty and keeps 120+ fps frames free.
+        if now - (Bullet.Extrap.nextAt or 0) < 0.014 then
+            return
+        end
+        Bullet.Extrap.nextAt = now
 
         local data = Bullet.Extrap.data
         local seen = {}
@@ -8778,6 +9220,7 @@ do
     end)
 
     Visuals.ghostStore = { backtrack = {}, extrap = {} }
+    Visuals.ghostSeen = setmetatable({}, { __mode = "k" })
     Visuals.selfBacktrackGhost = nil
 
     local function destroyGhost(entry)
@@ -8891,12 +9334,16 @@ do
         if style == "Neon" then
             material = Enum.Material.Neon
         else
-            local okMat, parsed = pcall(function()
-                return Enum.Material[materialName]
-            end)
-            if okMat and parsed then
-                material = parsed
+            -- Cache the Enum lookup per ghost instead of pcall-parsing the
+            -- material name on every update tick.
+            if entry.matName ~= materialName then
+                local okMat, parsed = pcall(function()
+                    return Enum.Material[materialName]
+                end)
+                entry.matName = materialName
+                entry.matValue = (okMat and parsed) or Enum.Material.SmoothPlastic
             end
+            material = entry.matValue
         end
         local depth = Visuals.GhostDepth == "Occluded"
             and Enum.HighlightDepthMode.Occluded
@@ -8920,12 +9367,22 @@ do
             outColor = color:Lerp(Color3.new(1, 1, 1), wave * 0.3)
         end
 
-        local styleKey = tostring(color) .. "|" .. style .. "|" .. tostring(materialName)
-            .. "|" .. tostring(depth) .. "|" .. string.format("%.3f|%.3f|%.3f|%.3f", body, fill, outline, width)
-        if style ~= "Pulse" and entry.styleKey == styleKey then
+        -- Field comparison avoids building a formatted style-key string (and
+        -- running the material parse) for every ghost on every update.
+        if style ~= "Pulse"
+            and entry.styleColor == color
+            and entry.styleName == style
+            and entry.styleMat == materialName
+            and entry.styleDepth == depth
+            and entry.styleBody == body
+            and entry.styleFill == fill
+            and entry.styleOutline == outline
+            and entry.styleWidth == width then
             return
         end
-        entry.styleKey = styleKey
+        entry.styleColor, entry.styleName, entry.styleMat = color, style, materialName
+        entry.styleDepth, entry.styleBody, entry.styleFill = depth, body, fill
+        entry.styleOutline, entry.styleWidth = outline, width
 
         if entry.highlight then
             entry.highlight.DepthMode = depth
@@ -8962,6 +9419,15 @@ do
             return
         end
 
+        -- Ghost clones are cosmetic secondary shells; follow them at ~33 Hz
+        -- instead of every render frame so PivotTo over cloned rigs does not
+        -- run 60-120 times a second per ghost. Visibility raycasts are cached
+        -- separately below and only refreshed at ~12 Hz.
+        if now - (Visuals.ghostUpdateAt or 0) < 0.03 then
+            return
+        end
+        Visuals.ghostUpdateAt = now
+
         local wantBack = Visuals.BacktrackChams == true
         local wantExtrap = Visuals.ExtrapChams == true
         local localChar = LocalPlayer.Character
@@ -8987,36 +9453,48 @@ do
 
             if allowed then
                 local penetrating = wallbangBudget() > 0
-                local visibleNow = isVisible(root, char)
-                if not (visibleNow or (penetrating and not Visuals.WallCheck)) then
+                local seenState = Visuals.ghostSeen
+                if not seenState then
+                    seenState = setmetatable({}, { __mode = "k" })
+                    Visuals.ghostSeen = seenState
+                end
+                local seenRec = seenState[plr]
+                if not seenRec or now - (seenRec.at or 0) >= 0.08 then
+                    -- Visibility is cached per player and refreshed at ~12 Hz;
+                    -- raycasting every player on every render frame was the
+                    -- main ghost-cham cost.
+                    seenRec = { seen = isVisible(root, char), at = now }
+                    seenState[plr] = seenRec
+                end
+                if not (seenRec.seen or (penetrating and not Visuals.WallCheck)) then
                     allowed = false
                 end
             end
 
+            local rootOffset = nil
+            if allowed and char and root then
+                rootOffset = root.CFrame:ToObjectSpace(char:GetPivot())
+            end
             for kind, storeKind in pairs(store) do
                 local enabled = (kind == "backtrack" and wantBack)
                     or (kind == "extrap" and wantExtrap)
                 local entry = storeKind[plr]
 
                 if enabled and allowed then
+                    local color = kind == "backtrack"
+                        and (Visuals.BacktrackChamColor or Color3.fromRGB(255, 170, 60))
+                        or (Visuals.ExtrapChamColor or Color3.fromRGB(90, 220, 255))
                     if not entry or entry.char ~= char or not entry.model or not entry.model.Parent then
                         if entry then
                             destroyGhost(entry)
                         end
-                        local color = kind == "backtrack"
-                            and (Visuals.BacktrackChamColor or Color3.fromRGB(255, 170, 60))
-                            or (Visuals.ExtrapChamColor or Color3.fromRGB(90, 220, 255))
                         entry = createGhost(char, kind, color)
                         storeKind[plr] = entry
                     end
 
                     if entry then
-                        local color = kind == "backtrack"
-                            and (Visuals.BacktrackChamColor or Color3.fromRGB(255, 170, 60))
-                            or (Visuals.ExtrapChamColor or Color3.fromRGB(90, 220, 255))
                         applyGhostStyle(entry, color)
 
-                        local rootOffset = root.CFrame:ToObjectSpace(char:GetPivot())
                         local targetPivot
                         if kind == "backtrack" then
                             local cf = Combat.backtrackCFrame(root, now, true) or root.CFrame
@@ -9026,7 +9504,10 @@ do
                             local offset = predicted - root.Position
                             targetPivot = (root.CFrame + offset) * rootOffset
                         end
-                        entry.model:PivotTo(targetPivot)
+                        if entry.lastPivot ~= targetPivot then
+                            entry.lastPivot = targetPivot
+                            entry.model:PivotTo(targetPivot)
+                        end
                     end
                 elseif entry then
                     destroyGhost(entry)
@@ -9079,7 +9560,11 @@ do
                     or Color3.fromRGB(170, 120, 255)
                 applyGhostStyle(selfEntry, selfColor)
                 local rootOffset = selfRoot.CFrame:ToObjectSpace(selfChar:GetPivot())
-                selfEntry.model:PivotTo(savedRootCF * rootOffset)
+                local selfPivot = savedRootCF * rootOffset
+                if selfEntry.lastPivot ~= selfPivot then
+                    selfEntry.lastPivot = selfPivot
+                    selfEntry.model:PivotTo(selfPivot)
+                end
             end
         elseif selfEntry then
             destroyGhost(selfEntry)
@@ -9103,34 +9588,33 @@ end
 function Combat.resetRagebot()
     Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
     Combat.RagebotNextPick = 0
+    Combat.RagebotCheckAt = 0
     Combat.RagebotActive = false
     if Combat.RagebotClickVim then
         local vim = Combat.RagebotClickVim
         Combat.RagebotClickVim = nil
         Combat.RagebotReleaseAt = 0
-        pcall(function()
-            vim:SendMouseButtonEvent(0, 0, 0, false, game, 0)
-        end)
+        pcall(vim.SendMouseButtonEvent, vim, 0, 0, 0, false, game, 0)
     end
 end
 
 -- Frame-driven mouse click pulse (same non-overlapping VIM pulse the old
 -- triggerbot used after its lag fix). Release happens in releaseRagebotClick.
 function Combat.fireRagebotClick()
-    local env = getgenv and getgenv() or _G
-    local vim = env.VirtualInputManager or game:GetService("VirtualInputManager")
+    local vim = Combat.RagebotVim
+    if not vim then
+        local env = getgenv and getgenv() or _G
+        vim = env.VirtualInputManager or game:GetService("VirtualInputManager")
+        Combat.RagebotVim = vim
+    end
     if Combat.RagebotClickVim then
         local stale = Combat.RagebotClickVim
         Combat.RagebotClickVim = nil
         Combat.RagebotReleaseAt = 0
-        pcall(function()
-            stale:SendMouseButtonEvent(0, 0, 0, false, game, 0)
-        end)
+        pcall(stale.SendMouseButtonEvent, stale, 0, 0, 0, false, game, 0)
     end
     if vim and type(vim.SendMouseButtonEvent) == "function" then
-        local fired = pcall(function()
-            vim:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-        end)
+        local fired = pcall(vim.SendMouseButtonEvent, vim, 0, 0, 0, true, game, 0)
         if fired then
             Combat.RagebotClickVim = vim
             Combat.RagebotReleaseAt = os.clock() + 0.04
@@ -9161,9 +9645,7 @@ function Combat.releaseRagebotClick(now)
         local vim = Combat.RagebotClickVim
         Combat.RagebotClickVim = nil
         Combat.RagebotReleaseAt = 0
-        pcall(function()
-            vim:SendMouseButtonEvent(0, 0, 0, false, game, 0)
-        end)
+        pcall(vim.SendMouseButtonEvent, vim, 0, 0, 0, false, game, 0)
     end
 end
 
@@ -9177,6 +9659,7 @@ function Combat.updateRagebot(now)
         Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
         if not active then
             Combat.RagebotNextPick = 0
+            Combat.RagebotCheckAt = 0
         end
         return
     end
@@ -9193,39 +9676,69 @@ function Combat.updateRagebot(now)
         if lockChar and lockChar.Parent then
             part, char = lockPart, lockChar
             point = Combat.targetPoint(part, now, char, true)
+            Combat.RagebotCheckAt = now + 0.045
         end
     end
 
     -- 2) Keep the current ragebot target while it is still eligible and in
-    -- range; this makes the ragebot sticky without an all-player scan on every
+    -- range. This makes the ragebot sticky without an all-player scan every
     -- frame. Ragebot is 360-degree, so targets behind the camera stay valid.
-    -- The expensive picker runs at ~20 Hz.
+    -- Full validation (espTarget + backtrack/extrapolation point + optional
+    -- visibility raycasts) is throttled to ~22 Hz; between checks only a cheap
+    -- parent/health test runs and the cached point is reused.
     local cachedPart, cachedChar = Combat.RagebotPart, Combat.RagebotChar
-    if not part and cachedPart and cachedPart.Parent and cachedChar and cachedChar.Parent then
-        local plr = Players:GetPlayerFromCharacter(cachedChar)
-        if plr and espTarget(plr) == cachedChar then
-            local cachedPoint = Combat.targetPoint(cachedPart, now, cachedChar, true)
-            local score = Combat.ragebotScore(cachedPoint, origin, look)
-            if score and (not Combat.VisibleCheck or isVisible(cachedPart, cachedChar, cachedPoint)) then
-                part, char, point = cachedPart, cachedChar, cachedPoint
+    if not part and cachedPart and cachedChar and cachedPart.Parent and cachedChar.Parent then
+        if now >= (Combat.RagebotCheckAt or 0) then
+            Combat.RagebotCheckAt = now + 0.045
+            local plr = Players:GetPlayerFromCharacter(cachedChar)
+            if plr and espTarget(plr) == cachedChar then
+                local cachedPoint = Combat.targetPoint(cachedPart, now, cachedChar, true)
+                local score = Combat.ragebotScore(cachedPoint, origin, look)
+                if score and (not Combat.VisibleCheck or isVisible(cachedPart, cachedChar, cachedPoint)) then
+                    part, char, point = cachedPart, cachedChar, cachedPoint
+                else
+                    Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
+                    Combat.RagebotCheckAt = 0
+                end
+            else
+                Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
+                Combat.RagebotCheckAt = 0
+            end
+        else
+            local cachedHum = cachedChar:FindFirstChildOfClass("Humanoid")
+            if cachedHum and cachedHum.Health > 0 then
+                part, char = cachedPart, cachedChar
+                point = Combat.RagebotPoint
+            else
+                Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
+                Combat.RagebotCheckAt = 0
             end
         end
+    elseif not part and cachedPart and cachedChar then
+        Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
+        Combat.RagebotCheckAt = 0
     end
 
     -- 3) No lock and no valid cached target: pick the best target anywhere
-    -- around the player (360 degrees) using backtrack / extrapolation /
-    -- resolver corrected points.
+    -- around the player (360 degrees). The all-player picker is throttled to
+    -- ~11 Hz so it stays off the per-frame path.
     if not part and now >= (Combat.RagebotNextPick or 0) then
-        Combat.RagebotNextPick = now + 0.05
-        part, char, point = Combat.pickRagebotTarget(now, true)
+        Combat.RagebotNextPick = now + 0.09
+        local pickedPart, pickedChar, pickedPoint = Combat.pickRagebotTarget(now, true)
+        if pickedPart and pickedChar then
+            part, char, point = pickedPart, pickedChar, pickedPoint
+            Combat.RagebotCheckAt = now + 0.045
+        end
     end
 
     if not (part and part.Parent and char and char.Parent) then
         Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
         return
     end
-    point = point or Combat.targetPoint(part, now, char, true)
-    Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = part, char, point
+    Combat.RagebotPart, Combat.RagebotChar = part, char
+    if point then
+        Combat.RagebotPoint = point
+    end
 
     -- 4) Fire gate: cooldown, pulse, focus, gun/ammo/reload, then either
     -- silent aim (packet redirects the shot) or camera alignment within 1.5°.
@@ -9247,6 +9760,14 @@ function Combat.updateRagebot(now)
         return
     end
     if ammo.Value <= 0 or isReloading(localChar) then
+        return
+    end
+
+    -- Only recompute the corrected aim point (and visibility if enabled) on a
+    -- frame where the ragebot can actually click.
+    point = Combat.targetPoint(part, now, char, true)
+    Combat.RagebotPoint = point
+    if Combat.VisibleCheck and not isVisible(part, char, point) then
         return
     end
 
@@ -9569,9 +10090,18 @@ do
         -- limbs every frame is wasted work when no hit marker can be produced.
         if now >= (state.scanAt or 0) then
         state.scanAt = now + (recent and 0.02 or 0.15)
+        -- While the ragebot is active it fires at one target; scan only that
+        -- character's limbs instead of every player on the server at 50 Hz.
+        local focusChar = nil
+        if Combat.RagebotActive and Combat.RagebotChar and Combat.RagebotChar.Parent then
+            focusChar = Combat.RagebotChar
+        end
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LocalPlayer then
                 local char = plr.Character
+                if focusChar and char ~= focusChar then
+                    char = nil
+                end
                 local hum = char and char:FindFirstChildOfClass("Humanoid")
                 if char and hum then
                     local total = hum.Health
@@ -10468,11 +10998,12 @@ do
     function Bullet.tick()
         Bullet.refreshFeet()
 
-        -- Origin manipulation never edits the world. It is armed by the toggle
-        -- and only fires hit packets while its bind is active (Hold by
-        -- default); Bullet.Packet.watch does the send. Wallpen is the only
-        -- feature that clears collision (true pass-through / walk-through) and
-        -- is live while its toggle is on or its key is held.
+        -- Origin manipulation never edits the world. It fires hit packets
+        -- while its toggle is on (always-on) or its keybind is active (Hold
+        -- by default, or Toggle/Always); Bullet.Packet.watch does the send.
+        -- Wallpen is the only feature that clears collision (true pass-through
+        -- / walk-through) and is live while its toggle is on or its key is
+        -- held; while wallpen is open it takes priority over manip packets.
         local wallpenWanted = Combat.Wallpen == true or Combat.WallpenHeld == true
         if wallpenWanted then
             Bullet.updateOrigin(Combat.WallpenDistance)
@@ -10708,6 +11239,15 @@ function Bullet.Silent.update(force)
             ragePart = nil
         end
     end
+    -- While the ragebot is armed its 360-degree picker already covers every
+    -- eligible enemy (a superset of the silent-aim FOV circle), so do not run
+    -- a second all-player FOV picker when the ragebot currently has no target.
+    if Combat.RagebotActive and not lockPart and not ragePart then
+        Bullet.Silent.Char, Bullet.Silent.Target = nil, nil
+        Bullet.Silent.fromLock = false
+        Bullet.Silent.fromRage = false
+        return
+    end
     if not force and not lockPart and not ragePart then
         local now = os.clock()
         if now < (Bullet.Silent.nextPick or 0) then
@@ -10864,13 +11404,14 @@ function Hud.bindEntries()
     return {
         { raw = "Menu",         label = "Menu",         flag = { Key = menuKey or Enum.KeyCode.RightShift, Mode = menuMode }, state = "KEY", active = false },
         { raw = "Aimbot",       label = "Aimbot",       flag = flags.town_aim_key, state = st(Combat.Enabled, Combat.Held == true), active = Combat.Enabled or Combat.Held == true },
-        { raw = "Origin Manip", label = "Origin Manip", flag = flags.town_manip_key, state = st(Combat.OriginManip, Combat.OriginManip and Combat.OriginHeld == true), active = Combat.OriginManip or (Combat.OriginManip and Combat.OriginHeld == true) },
+        { raw = "Origin Manip", label = "Origin Manip", flag = flags.town_manip_key, state = st(Combat.OriginManip or Combat.OriginHeld == true, Combat.OriginHeld == true), active = (Combat.OriginManip == true or Combat.OriginHeld == true) },
         { raw = "Wallpen",      label = "Wallpen",      flag = flags.town_wallpen_key, state = st(Combat.Wallpen or Combat.WallpenHeld == true, Combat.WallpenHeld == true), active = (Combat.Wallpen or Combat.WallpenHeld == true) },
         { raw = "Ragebot",      label = "Ragebot",      flag = flags.town_triggerbot_key, state = st(Combat.Ragebot or Combat.RagebotHeld == true, Combat.RagebotHeld == true), active = (Combat.Ragebot or Combat.RagebotHeld == true) },
         { raw = "Tween Zoom",   label = "Zoom",         flag = flags.town_zoom_key, state = st(Combat.TweenZoom ~= false, Combat.ZoomHeld == true), active = (Combat.ZoomHeld == true) },
         { raw = "Speed Hack",   label = "Speed",        flag = flags.town_speed_hack_key, state = st(Combat.SpeedHack or Combat.SpeedHackHeld == true, Combat.SpeedHackHeld == true), active = (Combat.SpeedHack or Combat.SpeedHackHeld == true) },
         { raw = "Bhop",         label = "Bhop",         flag = flags.town_bhop_key, state = st(Combat.BhopVelocity or Combat.BhopHeld == true, Combat.BhopHeld == true), active = (Combat.BhopVelocity or Combat.BhopHeld == true) },
         { raw = "Normal Bhop",  label = "Normal Bhop",  flag = flags.town_bhop_normal_key, state = st(Combat.BhopNormal or Combat.BhopNormalHeld == true, Combat.BhopNormalHeld == true), active = (Combat.BhopNormal or Combat.BhopNormalHeld == true) },
+        { raw = "Head Surf",    label = "Head Surf",    flag = flags.town_head_surf_key, state = st(Visuals.HeadSurf or Combat.HeadSurfHeld == true, Combat.HeadSurfHeld == true), active = (Visuals.HeadSurf or Combat.HeadSurfHeld == true) },
         { raw = "Set Spawn",    label = "Set Spawn",    flag = flags.town_key_setspawn, state = "KEY", active = false },
         { raw = "Spawn Now",    label = "Spawn Now",    flag = flags.town_key_spawnnow, state = "KEY", active = false },
     }
@@ -10903,8 +11444,8 @@ function Hud.refreshBinds()
         if Hud.bindManip then
             setLabelText(Hud.bindManip, "manip: " .. Hud.bindText(Library.Flags.town_manip_key)
                 .. "  -  " .. Hud.bindStateText(
-                    Combat.OriginManip,
-                    Combat.OriginManip and Combat.OriginHeld == true
+                    Combat.OriginManip or Combat.OriginHeld == true,
+                    Combat.OriginHeld == true
                 ))
         end
         if Hud.bindWallpen then
@@ -11353,7 +11894,7 @@ function Hud.update(dt)
     local myChar = LocalPlayer.Character
     local myHead = myChar and myChar:FindFirstChild("Head")
     local wallpenOn = Combat.Wallpen == true or Combat.WallpenHeld == true
-    local manipOn = wallpenOn or (Combat.OriginManip and Combat.OriginHeld == true)
+    local manipOn = wallpenOn or Combat.OriginManip == true or Combat.OriginHeld == true
 
     if manipOn and myHead and Camera then
         Bullet.refreshFeet()
@@ -11442,7 +11983,7 @@ function Hud.update(dt)
             or Color3.fromRGB(120, 120, 130)
         rows.manipText.Text = manipOn
             and (math.floor(Hud.manip * 100 + 0.5) .. "%")
-            or (Combat.Wallpen and "ON" or (Combat.OriginManip and "HOLD" or "OFF"))
+            or (Combat.Wallpen and "ON" or (Combat.OriginManip and "ON" or "OFF"))
     end
 
     -- Visibility: fraction of the target's sample parts that are actually in
@@ -11892,7 +12433,8 @@ end
 local function manipActive()
     return Combat.Wallpen == true
         or Combat.WallpenHeld == true
-        or (Combat.OriginManip == true and Combat.OriginHeld == true)
+        or Combat.OriginManip == true
+        or Combat.OriginHeld == true
 end
 
 -- Fire a tracer along the camera's shot line. Called from Bullet.Tracers.watch when
@@ -12087,10 +12629,15 @@ end
 -- Origin manipulation reports cover hits; silent aim reports the chosen body
 -- part for a shot the camera line does not already land. Wallpen already opens
 -- real collision so the gun's own shot lands; sending a packet there too would
--- double the damage. Origin manipulation needs its keybind held, matching the
--- keybind box state.
+-- double the damage, so wallpen takes priority and suppresses the packet while
+-- it is open. Origin manipulation works from its toggle (always on) or its
+-- keybind (held/toggled on), matching the keybind box state.
 function Bullet.Packet.mode()
-    if Combat.OriginManip == true and Combat.OriginHeld == true then
+    if Combat.Wallpen == true or Combat.WallpenHeld == true then
+        return nil
+    end
+
+    if Combat.OriginManip == true or Combat.OriginHeld == true then
         return "manip"
     end
 
@@ -12348,16 +12895,42 @@ do
         return false
     end
 
-    local function fireGhostAction(toolName, action, target)
-        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-        if not backpack then
+    local function fireGhostAction(toolNames, action, target)
+        local char = LocalPlayer.Character
+        if not char then
             return false
         end
+        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+        if type(toolNames) == "string" then
+            toolNames = { toolNames }
+        end
 
-        -- Only use stowed tools. If the player is holding the Medkit/Wrench
-        -- themselves, leave its normal manual use alone.
-        local tool = backpack:FindFirstChild(toolName)
-        if not (tool and tool:IsA("Tool")) then
+        -- HEV Medkit works even while held in the Character: fire its
+        -- ActionMain directly without moving it. Other tools keep the stowed
+        -- rule so manual Medkit/Wrench use is left alone.
+        local tool = nil
+        local equippedHev = char:FindFirstChild("HEV Medkit")
+        if equippedHev and equippedHev:IsA("Tool") then
+            for _, name in ipairs(toolNames) do
+                if name == "HEV Medkit" then
+                    tool = equippedHev
+                    break
+                end
+            end
+        end
+
+        -- Prefer a stowed tool from the Backpack, in the provided priority
+        -- order (HEV Medkit before the regular Medkit).
+        if not tool and backpack then
+            for _, name in ipairs(toolNames) do
+                local candidate = backpack:FindFirstChild(name)
+                if candidate and candidate:IsA("Tool") then
+                    tool = candidate
+                    break
+                end
+            end
+        end
+        if not tool then
             return false
         end
 
@@ -12366,24 +12939,26 @@ do
             return false
         end
 
-        local char = LocalPlayer.Character
-        if not char then
-            return false
-        end
-
-        -- Lend the tool to the Character for the single remote call and put
-        -- it back in the same frame. The server only accepts ActionMain while
-        -- the tool is parented to the Character; the held weapon stays in the
-        -- Character the whole time and is never unequipped.
+        -- Lend a stowed tool to the Character for the single remote call and
+        -- put it back in the same frame. The server only accepts ActionMain
+        -- while the tool is parented to the Character; the held weapon stays
+        -- in the Character the whole time and is never unequipped.
+        local origin = tool.Parent
+        local needsLend = origin ~= char
         local ok = pcall(function()
-            tool.Parent = char
+            if needsLend then
+                tool.Parent = char
+            end
             remote:FireServer(action, target)
         end)
 
-        if tool.Parent ~= backpack then
+        if needsLend and origin and tool.Parent ~= origin then
             pcall(function()
-                tool.Parent = backpack
+                tool.Parent = origin
             end)
+        end
+        if ok then
+            Combat.GhostLastTool = tool.Name
         end
 
         return ok
@@ -12407,7 +12982,7 @@ do
                 Combat.GhostHealAt = 0
             elseif now - (Combat.GhostHealAt or 0) >= (Combat.GhostHealDelay or 0.5) then
                 Combat.GhostHealAt = now
-                fireGhostAction("Medkit", "heal", char)
+                fireGhostAction({ "HEV Medkit", "Medkit" }, "heal", char)
             end
         end
 
@@ -12424,6 +12999,7 @@ do
     function Ghost.reset()
         Combat.GhostHealAt = 0
         Combat.GhostRepairAt = 0
+        Combat.GhostLastTool = nil
     end
 end
 
@@ -12687,76 +13263,6 @@ function Combat.updateAutoDefib(now)
 end
 
 -- ---------------------------------------------------------------------------
--- MISC: HEAD SURF
--- ---------------------------------------------------------------------------
--- Client-side surf platforms: for every living other player, creates a thin
--- local platform floating just above their Head that follows the head every
--- frame. It is anchored, collides with the local player (so you can jump onto
--- and ride/surf a moving head), but CanQuery=false / CanTouch=false so it never
--- blocks bullets, aim raycasts or touches. Platforms exist only on this client
--- and are destroyed when the toggle is turned off, the target dies/leaves, or
--- on cleanup/unload. The target's real Head is never modified.
-function Visuals.applyHeadSurf(force)
-    local state = Visuals.headSurfState
-    if not state then
-        state = { parts = {} }
-        Visuals.headSurfState = state
-    end
-
-    local active = Visuals.HeadSurf == true
-    local valid = {}
-    if active then
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer then
-                local other = plr.Character
-                local hum = other and other:FindFirstChildOfClass("Humanoid")
-                local head = other and other:FindFirstChild("Head")
-                if other and hum and hum.Health > 0 and head and head:IsA("BasePart") then
-                    valid[head] = true
-                end
-            end
-        end
-    end
-
-    for head, part in pairs(state.parts) do
-        if not (active and valid[head] and head.Parent) then
-            state.parts[head] = nil
-            if part then
-                pcall(function()
-                    part:Destroy()
-                end)
-            end
-        end
-    end
-    if not active then
-        return
-    end
-
-    for head in pairs(valid) do
-        local part = state.parts[head]
-        if not (part and part.Parent) then
-            part = Instance.new("Part")
-            part.Name = "TownHeadSurf"
-            part.Anchored = true
-            part.CanCollide = true
-            part.CanTouch = false
-            part.CanQuery = false
-            part.Massless = true
-            part.Material = Enum.Material.ForceField
-            part.Color = Color3.fromRGB(120, 200, 255)
-            part.Transparency = 0.65
-            part.TopSurface = Enum.SurfaceType.Smooth
-            part.BottomSurface = Enum.SurfaceType.Smooth
-            part.Parent = Workspace
-            state.parts[head] = part
-        end
-        local size = head.Size
-        part.Size = Vector3.new(size.X + 1.4, 0.3, size.Z + 1.4)
-        part.CFrame = CFrame.new(head.Position + Vector3.new(0, size.Y * 0.5 + 0.35, 0))
-    end
-end
-
--- ---------------------------------------------------------------------------
 -- MISC: HITBOX EXPANDER
 -- ---------------------------------------------------------------------------
 -- Client-side only head resizing for eligible enemies. Boosts the local
@@ -12860,6 +13366,22 @@ local function updateFeatures(dt)
     pollBind("town_speed_hack_key", "SpeedHackHeld", "SpeedHackKeyDown")
     pollBind("town_bhop_key", "BhopHeld", "BhopKeyDown")
     pollBind("town_bhop_normal_key", "BhopNormalHeld", "BhopNormalKeyDown")
+    pollBind("town_head_surf_key", "HeadSurfHeld", "HeadSurfKeyDown", function()
+        -- Toggle mode flips the master feature so the HUD/UI toggle stays in
+        -- sync; Hold/Always continue through HeadSurfHeld as a momentary arm.
+        local newValue = not (Visuals.HeadSurf == true)
+        Visuals.HeadSurf = newValue
+        local ctl = Library.Controls and Library.Controls.town_head_surf
+        if ctl and ctl.Set and ctl.Value ~= newValue then
+            ctl:Set(newValue)
+        end
+        if Combat.resetHeadSurf then
+            Combat.resetHeadSurf()
+        end
+        if Hud.refreshBinds then
+            Hud.refreshBinds()
+        end
+    end)
     Combat.RagebotActive = Combat.Ragebot == true or Combat.RagebotHeld == true
     -- Keep the Keybinds section labels in sync with the live key states.
     if now - (Hud.bindLabelAt or 0) >= 0.15 then
@@ -12958,9 +13480,6 @@ local function updateFeatures(dt)
     end
     if Visuals.applyHitboxExpander then
         Visuals.applyHitboxExpander()
-    end
-    if Visuals.applyHeadSurf then
-        Visuals.applyHeadSurf()
     end
 
     -- Silent aim picks its limb from its FOV circle before the shot
@@ -14248,11 +14767,10 @@ local function cleanupFeatures()
         Visuals.HitboxExpander = false
         Visuals.applyHitboxExpander(true)
     end
-    if Visuals.applyHeadSurf then
-        Visuals.HeadSurf = false
-        Visuals.applyHeadSurf(true)
+    Visuals.HeadSurf = false
+    if Combat.resetHeadSurf then
+        Combat.resetHeadSurf()
     end
-    Visuals.headSurfState = nil
 
     if fovConn then
         fovConn:Disconnect()
@@ -14276,7 +14794,7 @@ local function cleanupFeatures()
         applyWorld()
     end
 
-    if Visuals.NoGrass then
+    if Visuals.NoGrass or Visuals.lowGfxState then
         Visuals.NoGrass = false
         applyGrass()
     end
@@ -14314,6 +14832,8 @@ local function cleanupFeatures()
     Combat.BhopNormalHeld = false
     Combat.BhopNormalKeyDown = false
     Combat.bhopNormalState = nil
+    Combat.HeadSurfHeld = false
+    Combat.HeadSurfKeyDown = false
 
     Combat.FastFire = false
     applyFireRate()
@@ -14393,13 +14913,27 @@ for _, worldProp in ipairs({
     end)
 end
 
+-- Atmosphere haze/glare is tweened by Town's DynamicTime script; hook each
+-- Atmosphere so no-fog re-asserts its zeroed values immediately.
+for _, child in ipairs(Lighting:GetChildren()) do
+    if child:IsA("Atmosphere") then
+        Visuals.hookNoFogAtmosphere(child)
+    end
+end
+Library:Connect(Lighting.ChildAdded, function(child)
+    if child:IsA("Atmosphere") then
+        Visuals.hookNoFogAtmosphere(child)
+    end
+end)
+
 Library:Connect(Players.PlayerRemoving, function(plr)
     removeESP(plr)
 end)
 
--- Grass can stream in after the toggle is switched on, so hide late additions.
+-- Grass and leaves can stream in after the toggle is switched on, so hide
+-- late additions too.
 Library:Connect(Workspace.DescendantAdded, function(inst)
-    if Visuals.NoGrass
+    if (Visuals.NoGrass or Visuals.LowGraphics)
         and grassParts
         and inst:IsA("BasePart")
         and isGrassName(inst.Name)
@@ -14408,6 +14942,20 @@ Library:Connect(Workspace.DescendantAdded, function(inst)
         pcall(function()
             inst.Transparency = 1
         end)
+    end
+    local gfxState = Visuals.lowGfxState
+    if Visuals.LowGraphics
+        and gfxState
+        and gfxState.leaves
+        and inst:IsA("BasePart")
+        and Visuals.isLeafPartName(inst.Name)
+        and not isProtected(inst) then
+        if gfxState.leaves[inst] == nil then
+            gfxState.leaves[inst] = inst.Transparency
+            pcall(function()
+                inst.Transparency = 1
+            end)
+        end
     end
 end)
 
@@ -14425,6 +14973,11 @@ Library:Connect(RunService.Stepped, function()
     end
     if Combat.updateBhopNormal then
         Combat.updateBhopNormal()
+    end
+    if Visuals.HeadSurf or Combat.HeadSurfHeld or Combat.headSurfState then
+        if Combat.updateHeadSurf then
+            Combat.updateHeadSurf()
+        end
     end
 end)
 
@@ -15070,15 +15623,16 @@ AimInfo:Toggle({
     Default = Combat.OriginManip,
     Callback = function(value)
         Combat.OriginManip = value
-        if not value then
+        if not value and not Combat.OriginHeld then
             Bullet.Packet.reset()
             Bullet.clearOrigin()
         end
     end,
 })
 
--- Manip is keybound like the aimbot: the toggle arms it, the bind opens the
--- line. Right-click the key to pick hold / toggle / always.
+-- Manip keybind works like the wallpen key: holding/toggling the key opens
+-- the line even when the toggle is off; the toggle keeps it on without the
+-- key. Right-click the key to pick hold / toggle / always.
 AimInfo:Label({ Name = "manip key" }):Keybind({
     Name = "manip key",
     Flag = "town_manip_key",
@@ -15337,7 +15891,7 @@ Hud.bindSection:Label({ Name = "rows show on / held / off live" })
 local GhostSection = CombatPage:Section({ Name = "Ghost Med / Repair", Side = 1 })
 
 GhostSection:Toggle({
-    Name = "ghost heal (medkit)",
+    Name = "ghost heal (medkit / hev)",
     Flag = "town_ghost_heal",
     Default = Combat.GhostHeal,
     Callback = function(value)
@@ -15405,8 +15959,8 @@ GhostSection:Toggle({
     end,
 })
 
-GhostSection:Label({ Name = "uses backpack tool - no equip or animation" })
-GhostSection:Label({ Name = "medkit heals hp + limbs, wrench repairs armor" })
+GhostSection:Label({ Name = "stowed medkit/wrench or held HEV Medkit - no equip animation" })
+GhostSection:Label({ Name = "medkit + HEV Medkit heal hp/limbs, wrench repairs armor" })
 GhostSection:Label({ Name = "paused while downed; no structure repair" })
 GhostSection:Label({ Name = "anti knock clears downed + unragdolls locally while alive" })
 GhostSection:Label({ Name = "does not prevent full death; server may still mark downed" })
@@ -17158,6 +17712,8 @@ local function townSettingsTail()
             end,
         })
 
+        WorldSection:Label({ Name = "no fog clears distance fog + Atmosphere haze/glare" })
+
         WorldSection:Dropdown({
             Name = "weather",
             Flag = "town_world_weather",
@@ -17238,8 +17794,11 @@ local function townSettingsTail()
             Callback = function(value)
                 Visuals.LowGraphics = value
                 applyWorld()
+                applyGrass()
             end,
         })
+
+        WorldSection:Label({ Name = "low graphics: plain green grass + terrain, removes tree leaves" })
 
         WorldSection:Toggle({
             Name = "custom fov",
@@ -17379,14 +17938,31 @@ local function townSettingsTail()
             Default = Visuals.HeadSurf,
             Callback = function(value)
                 Visuals.HeadSurf = value
-                if Visuals.applyHeadSurf then
-                    Visuals.applyHeadSurf(true)
+                if Combat.resetHeadSurf then
+                    Combat.resetHeadSurf()
+                end
+                if Hud.refreshBinds then
+                    Hud.refreshBinds()
                 end
             end,
         })
 
-        MoveSection:Label({ Name = "spawns a local surf platform above each enemy head" })
-        MoveSection:Label({ Name = "ride / surf moving heads; removed when off or unloaded" })
+        MoveSection:Label({ Name = "head surf key (toggle / hold / always)" }):Keybind({
+            Name = "head surf key",
+            Flag = "town_head_surf_key",
+            Default = Enum.KeyCode.V,
+            Mode = "Toggle",
+            ShowInList = true,
+            Callback = function()
+                Hud.refreshBinds()
+            end,
+        })
+
+        MoveSection:Label({ Name = "hold W + jump near a ceiling/overhang to attach" })
+        MoveSection:Label({ Name = "A/D/S steers along the surface; release move to drop" })
+        MoveSection:Label({ Name = "V toggles head surf on/off (right-click key to rebind/mode)" })
+        MoveSection:Label({ Name = "auto-glides along ceilings, ramp undersides + overhangs" })
+        MoveSection:Label({ Name = "momentum is kept while your head stays pressed to the surface" })
 
         MoveSection:Toggle({
             Name = "bhop velocity",
@@ -17852,4 +18428,3 @@ townSettingsTail()
 
 end
 __townKitMain()
-
