@@ -3237,7 +3237,7 @@ local Combat = {
     RagebotCheckAt = 0,
     RagebotRescanAt = 0,
     RagebotActive = false,
-    -- Anti vote kick: auto-sends !vkNo when a Town vote kick targets us.
+    -- Anti vote kick: auto-vetoes with !vkveto when a Town vote kick targets us.
     AntiVK = true,
     -- Built-in anti-aim resolvers (Ethereal-style Resolver section).
     -- ResolvePitch: centre-mass aim when root/head is pitch- or tilt-spoofed.
@@ -3593,8 +3593,10 @@ local Visuals = {
     HitSound = "Neverlose",
     KillSound = "Neverlose",
     SoundVolume = 0.7,
-    -- Client-side name spoofer (LocalPlayer.DisplayName + Humanoid.DisplayName).
+    -- Name spoofer: local DisplayName + Humanoid.DisplayName, plus optional
+    -- server-side Adonis !displayname when the server permits the command.
     NameSpoofer = false,
+    NameSpooferServer = false,
     SpoofName = "",
     -- Misc: client-side hitbox expander. Resizes enemy heads locally to
     -- `hitbox size` studs (original sizes restored when off/unloaded).
@@ -15629,17 +15631,42 @@ local function updateFeatures(dt)
 end
 
 -- ---------------------------------------------------------------------------
--- NAME SPOOFER (client-side DisplayName + Humanoid.DisplayName)
+-- NAME SPOOFER (local DisplayName/Humanoid + optional server-side Adonis path)
 -- ---------------------------------------------------------------------------
 -- LocalPlayer.Name is left alone on purpose: Town and scripts index data by
 -- username, so renaming the Player object can break things. Only DisplayName
--- and the character's Humanoid.DisplayName are written. Roblox treats these as
--- local to this client - the server, chat and other players still see the real
--- username; this is for streams/screenshots and the local UI.
+-- and the character's Humanoid.DisplayName are written locally. Roblox filters
+-- client writes to Player/Humanoid names: other clients, chat and the player
+-- list never see them. The only real server-side name change Town's admin stack
+-- (Adonis) exposes is !displayname / !dname, and only while the server keeps
+-- the Adonis_displayname TextChatCommand for your rank (Moderators+). Town
+-- strips that command for regular players, so the server path runs only when
+-- the command exists; the local spoof remains the fallback.
+function Visuals.adonisDisplayNameAvailable()
+    local ok, service = pcall(function()
+        return game:GetService("TextChatService")
+    end)
+    local commands = ok and service and service:FindFirstChild("TextChatCommands")
+    if not commands then
+        return false
+    end
+    return commands:FindFirstChild("Adonis_displayname") ~= nil
+        or commands:FindFirstChild("Adonis_dname") ~= nil
+        or commands:FindFirstChild("Adonis_name") ~= nil
+        or commands:FindFirstChild("Adonis_rename") ~= nil
+end
+
 function Visuals.applyNameSpoofer()
     local state = Hud.nameSpoof
     if not state then
-        state = { applied = nil, originalDisplay = nil, originalHumanoid = nil, hooked = false }
+        state = {
+            applied = nil,
+            originalDisplay = nil,
+            originalHumanoid = nil,
+            hooked = false,
+            serverAlias = nil,
+            serverAvailable = nil,
+        }
         Hud.nameSpoof = state
     end
     if not state.hooked then
@@ -15655,13 +15682,51 @@ function Visuals.applyNameSpoofer()
 
     local alias = ""
     if Visuals.NameSpoofer then
-        alias = tostring(Visuals.SpoofName or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        alias = tostring(Visuals.SpoofName or "")
+            :gsub("[%c]", " ")
+            :gsub("^%s+", "")
+            :gsub("%s+$", "")
         if #alias > 32 then
             alias = alias:sub(1, 32)
         end
     end
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local serverAvailable = Visuals.adonisDisplayNameAvailable()
+    state.serverAvailable = serverAvailable
+    local serverWanted = Visuals.NameSpooferServer == true and alias ~= ""
+    local statusText
+    if not Visuals.NameSpooferServer then
+        statusText = "server name off - local display name / overhead only"
+    elseif alias == "" then
+        statusText = "enter a spoofed name to apply the server name"
+    elseif serverAvailable then
+        statusText = "server name: Adonis !displayname available - applying"
+    else
+        statusText = "server name unavailable here (Adonis Moderators+ only) - local only"
+    end
+
+    -- Server-side path (Adonis): only possible while the server actually
+    -- exposes the rank-gated Adonis_displayname command.
+    if state.serverAlias ~= nil and ((not serverWanted) or state.serverAlias ~= alias or not serverAvailable) then
+        if serverAvailable then
+            pcall(sendChat, "!undisplayname " .. tostring(LocalPlayer.Name))
+        end
+        state.serverAlias = nil
+    end
+    if serverWanted and serverAvailable and state.serverAlias ~= alias then
+        local argument = alias:gsub("%s+", "_")
+        pcall(sendChat, "!displayname " .. tostring(LocalPlayer.Name) .. " " .. argument)
+        state.serverAlias = alias
+        statusText = "server name sent: !displayname " .. argument
+    elseif serverWanted and serverAvailable and state.serverAlias == alias then
+        statusText = "server name active: " .. alias
+    end
+    if Hud.nameServerStatus then
+        pcall(function()
+            Hud.nameServerStatus:SetText(statusText)
+        end)
+    end
 
     if alias ~= "" then
         if state.applied == nil then
@@ -15700,17 +15765,25 @@ end
 -- ---------------------------------------------------------------------------
 -- ANTI VOTE KICK
 -- ---------------------------------------------------------------------------
--- Town has no vote-kick remote: VoteKickGui reads
--- ReplicatedStorage.VoteKickStore.Kicks (entries with a PlayerName value) and
--- players vote through the chat commands !vkYes / !vkNo. When a kick against
--- the local player appears, auto-send !vkNo once, plus one retry after the
--- ~1 s chat cooldown. That is the most a client can do without hooks or server
--- access - other players' Yes votes are theirs to cast.
+-- Town vote kick (current layout, verified live):
+--   ReplicatedStorage.VoteKickStore.Kicks.<Folder>.KickInfo.PlayerName
+--   ReplicatedStorage.VoteKickStore.Kicks.<Folder>.KickInfo.RequiredVotes
+--   ReplicatedStorage.VoteKickStore.Kicks.<Folder>.KickInfo.StartTime / TimeOut
+--   ReplicatedStorage.VoteKickStore.Kicks.<Folder>.Votes
+-- Votes are cast with TextChatCommands LCS_vkyes (!vkyes) and LCS_vkveto
+-- (!vkveto); the old !vkNo alias shown in VoteKickGui's stale context label is
+-- no longer the registered command. Older servers used a flat KickInfo folder
+-- with PlayerName directly under the kick folder, so both layouts are handled.
+-- Anti-VK polls the live kick folder (the server often adds the folder before
+-- filling KickInfo), matches the local username / display name, then sends the
+-- veto immediately and retries about once a second while the kick stays active
+-- (so a shared chat cooldown cannot swallow the only attempt).
 function Hud.stopAntiVK()
     local state = Hud.antiVK
     if not state then
         return
     end
+    state.token = (state.token or 0) + 1
     for _, conn in ipairs(state.connections or {}) do
         pcall(function()
             conn:Disconnect()
@@ -15719,6 +15792,37 @@ function Hud.stopAntiVK()
     state.connections = {}
     state.kicks = nil
     state.bound = false
+    state.states = setmetatable({}, { __mode = "k" })
+    state.handled = setmetatable({}, { __mode = "k" })
+end
+
+function Hud.voteKickCommand()
+    local ok, service = pcall(function()
+        return game:GetService("TextChatService")
+    end)
+    local commands = ok and service and service:FindFirstChild("TextChatCommands")
+    if commands then
+        if commands:FindFirstChild("LCS_vkveto") then
+            return "!vkveto"
+        end
+        for _, command in ipairs(commands:GetChildren()) do
+            if command:IsA("TextChatCommand") then
+                local okAlias, alias = pcall(function()
+                    return command.PrimaryAlias
+                end)
+                alias = okAlias and tostring(alias or "") or ""
+                if alias == "!vkveto" or alias == "!vkno" or alias == "!vkNo" then
+                    return alias
+                end
+            end
+        end
+        -- Current server has no LCS_vkveto only if the game changed; fall
+        -- back to the legacy command so an older server still gets the vote.
+        if commands:FindFirstChild("LCS_vkNo") or commands:FindFirstChild("LCS_vkno") then
+            return "!vkNo"
+        end
+    end
+    return "!vkveto"
 end
 
 function Hud.setupAntiVK()
@@ -15727,77 +15831,160 @@ function Hud.setupAntiVK()
         state = {
             connections = {},
             handled = setmetatable({}, { __mode = "k" }),
+            states = setmetatable({}, { __mode = "k" }),
             bound = false,
             kicks = nil,
+            token = 0,
+            votesSent = 0,
         }
         Hud.antiVK = state
+    end
+    if not state.states then
+        state.states = setmetatable({}, { __mode = "k" })
+    end
+    if not state.handled then
+        state.handled = setmetatable({}, { __mode = "k" })
     end
     if state.bound then
         return
     end
     state.bound = true
+    state.token = (state.token or 0) + 1
+    local token = state.token
 
     local function voteNo()
         if not Combat.AntiVK then
-            return
+            return false
         end
+        state.votesSent = (state.votesSent or 0) + 1
+        state.lastVoteAt = os.clock()
         if state.sender then
             state.sender()
         else
-            sendChat("!vkNo")
+            sendChat(Hud.voteKickCommand())
         end
+        return true
     end
 
-    local function handleKick(info)
-        if not (info and info.Parent) then
-            return
+    local function normalizeName(value)
+        local text = tostring(value or ""):lower()
+        text = text:gsub("^%s+", ""):gsub("%s+$", "")
+        text = text:gsub("^@+", "")
+        return text
+    end
+
+    local function findKickTarget(info)
+        for _, key in ipairs({ "PlayerName", "DisplayName" }) do
+            local value = info:FindFirstChild(key, true)
+            if value and value:IsA("ValueBase") then
+                local text = tostring(value.Value or "")
+                if text ~= "" then
+                    return text
+                end
+            end
         end
-        local nameValue = info:FindFirstChild("PlayerName")
-        if not (nameValue and nameValue:IsA("ValueBase")) then
-            return
-        end
-        local target = tostring(nameValue.Value or ""):lower()
+        return nil
+    end
+
+    local function isLocalTarget(rawTarget)
+        local target = normalizeName(rawTarget)
         if target == "" then
-            return
+            return false
         end
         local spoof = Hud.nameSpoof
         local realDisplay = (spoof and spoof.originalDisplay) or LocalPlayer.DisplayName
-        local matches = false
-        for _, candidate in ipairs({
-            tostring(LocalPlayer.Name),
-            tostring(realDisplay or ""),
-            tostring(LocalPlayer.DisplayName or ""),
-        }) do
-            if candidate ~= "" and candidate:lower() == target then
-                matches = true
-                break
+        local candidates = {
+            LocalPlayer.Name,
+            realDisplay,
+            LocalPlayer.DisplayName,
+        }
+        local char = LocalPlayer.Character
+        if char then
+            candidates[#candidates + 1] = char.Name
+        end
+        for _, candidate in ipairs(candidates) do
+            if normalizeName(candidate) == target then
+                return true
             end
         end
-        if not matches or state.handled[info] then
-            return
-        end
+        return false
+    end
 
-        local function stillActive()
-            if not Combat.AntiVK or not info.Parent then
+    local function kickStillActive(info)
+        if not Combat.AntiVK or not info or not info.Parent then
+            return false
+        end
+        local kicks = state.kicks
+        if kicks and info.Parent ~= kicks then
+            -- only direct children of Kicks are live kick folders
+            return false
+        end
+        local enabled = info:FindFirstChild("Enabled", true)
+        if enabled and enabled:IsA("ValueBase") and enabled.Value == false then
+            return false
+        end
+        local startValue = info:FindFirstChild("StartTime", true)
+        local timeoutValue = info:FindFirstChild("TimeOut", true)
+        if startValue and timeoutValue
+            and startValue:IsA("ValueBase") and timeoutValue:IsA("ValueBase")
+            and type(startValue.Value) == "number" and type(timeoutValue.Value) == "number"
+            and timeoutValue.Value > 0 then
+            if os.time() - startValue.Value > timeoutValue.Value + 1.5 then
                 return false
             end
-            local enabled = info:FindFirstChild("Enabled")
-            if enabled and enabled:IsA("ValueBase") and enabled.Value == false then
-                return false
-            end
-            return true
         end
+        return true
+    end
 
-        if not stillActive() then
+    local function handleKick(info)
+        if not Combat.AntiVK or not (info and info.Parent) then
             return
         end
-        state.handled[info] = os.clock()
-        voteNo()
-        task.delay(1.25, function()
-            if stillActive() then
-                voteNo()
+        local kicks = state.kicks
+        if not kicks then
+            return
+        end
+        -- ChildAdded can fire for a value nested inside KickInfo; climb to the
+        -- kick folder that is a direct child of Kicks.
+        if info ~= kicks and info.Parent ~= kicks then
+            local cur = info
+            local guard = 0
+            while cur and cur.Parent and cur.Parent ~= kicks and guard < 12 do
+                cur = cur.Parent
+                guard += 1
             end
-        end)
+            if not cur or cur.Parent ~= kicks then
+                return
+            end
+            info = cur
+        end
+        if info == kicks or not info.Parent then
+            return
+        end
+        local rawTarget = findKickTarget(info)
+        if not rawTarget or not isLocalTarget(rawTarget) then
+            return
+        end
+        if not kickStillActive(info) then
+            return
+        end
+        local now = os.clock()
+        local rec = state.states[info]
+        if not rec then
+            rec = { firstAt = now, lastSentAt = -math.huge, attempts = 0, target = rawTarget }
+            state.states[info] = rec
+        end
+        -- Immediate veto, then retry about once a second while this kick is
+        -- active. 12 attempts covers ~11 s, well past the shared chat cooldown
+        -- and any packet lag, without spamming for the whole kick timeout.
+        local limit = 12
+        if rec.attempts < limit and (rec.attempts == 0 or now - rec.lastSentAt >= 0.95) then
+            rec.attempts += 1
+            rec.lastSentAt = now
+            rec.target = rawTarget
+            state.handled[info] = now
+            voteNo()
+        end
     end
     state.handleKick = handleKick
 
@@ -15812,12 +15999,15 @@ function Hud.setupAntiVK()
         end
         state.kicks = kicks
         table.insert(state.connections, kicks.ChildAdded:Connect(function(info)
-            task.delay(0.06, function()
+            task.delay(0.02, function()
                 handleKick(info)
             end)
         end))
+        table.insert(state.connections, kicks.DescendantAdded:Connect(function(info)
+            handleKick(info)
+        end))
         for _, info in ipairs(kicks:GetChildren()) do
-            task.delay(0.06, function()
+            task.delay(0.02, function()
                 handleKick(info)
             end)
         end
@@ -15827,16 +16017,36 @@ function Hud.setupAntiVK()
     if not bindKicks() then
         table.insert(state.connections, ReplicatedStorage.ChildAdded:Connect(function(inst)
             if inst.Name == "VoteKickStore" then
-                task.delay(0.1, bindKicks)
+                bindKicks()
             end
         end))
     end
     table.insert(state.connections, ReplicatedStorage.ChildRemoved:Connect(function(inst)
         if inst.Name == "VoteKickStore" then
             state.kicks = nil
-            task.delay(0.1, bindKicks)
         end
     end))
+
+    -- Poll loop: catches the race where the server adds a kick folder before
+    -- writing PlayerName/KickInfo, and drives the retry cadence while active.
+    local function kickLoop()
+        if not state.bound or state.token ~= token then
+            return
+        end
+        if Combat.AntiVK then
+            if not state.kicks or not state.kicks.Parent then
+                bindKicks()
+            end
+            local kicks = state.kicks
+            if kicks and kicks.Parent then
+                for _, info in ipairs(kicks:GetChildren()) do
+                    handleKick(info)
+                end
+            end
+        end
+        task.delay(0.1, kickLoop)
+    end
+    kickLoop()
 end
 
 local function cleanupFeatures()
@@ -15983,6 +16193,7 @@ local function cleanupFeatures()
     end
     if Visuals.applyNameSpoofer then
         Visuals.NameSpoofer = false
+        Visuals.NameSpooferServer = false
         Visuals.SpoofName = ""
         Visuals.applyNameSpoofer()
     end
@@ -19828,7 +20039,8 @@ local function townSettingsTail()
         SoundSection:Label({ Name = "kill = lethal hit (layers with hit sound)" })
         SoundSection:Label({ Name = "sounds play locally via SoundService:PlayLocalSound" })
 
-        -- Client-side name spoofer (DisplayName + Humanoid.DisplayName only).
+        -- Name spoofer: local DisplayName/Humanoid plus optional server-side
+        -- Adonis !displayname when this server/rank exposes the command.
         NameVkSection:Toggle({
             Name = "name spoofer",
             Flag = "town_name_spoofer",
@@ -19853,6 +20065,18 @@ local function townSettingsTail()
         })
 
         NameVkSection:Toggle({
+            Name = "server name (Adonis)",
+            Flag = "town_name_spoofer_server",
+            Default = Visuals.NameSpooferServer,
+            Callback = function(value)
+                Visuals.NameSpooferServer = value
+                Visuals.applyNameSpoofer()
+            end,
+        })
+
+        Hud.nameServerStatus = NameVkSection:Label({ Name = "server name status" })
+
+        NameVkSection:Toggle({
             Name = "anti vote kick",
             Flag = "town_anti_vk",
             Default = Combat.AntiVK,
@@ -19863,17 +20087,23 @@ local function townSettingsTail()
                         Hud.setupAntiVK()
                     end
                     local state = Hud.antiVK
-                    if state and state.kicks and state.handleKick then
-                        for _, info in ipairs(state.kicks:GetChildren()) do
-                            state.handleKick(info)
+                    if state then
+                        state.states = setmetatable({}, { __mode = "k" })
+                        state.handled = setmetatable({}, { __mode = "k" })
+                        if state.kicks and state.handleKick then
+                            for _, info in ipairs(state.kicks:GetChildren()) do
+                                state.handleKick(info)
+                            end
                         end
                     end
                 end
             end,
         })
 
-        NameVkSection:Label({ Name = "name spoof is local: DisplayName + overhead name" })
-        NameVkSection:Label({ Name = "anti vk auto-sends !vkNo when a kick targets you" })
+        NameVkSection:Label({ Name = "local name spoof = DisplayName + overhead name on this client" })
+        NameVkSection:Label({ Name = "server name sends Adonis !displayname / !undisplayname" })
+        NameVkSection:Label({ Name = "server name only works where the Adonis command exists (Moderators+)" })
+        NameVkSection:Label({ Name = "anti vk sends !vkveto and retries while the kick is active" })
 
         Visuals.applyNameSpoofer()
         Hud.setupAntiVK()
