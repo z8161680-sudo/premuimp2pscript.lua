@@ -2120,6 +2120,10 @@ local CONFIG = {
     -- quickly"). The old 0.30 s gap silently lost items in the middle of a kit.
     DelayBetweenSpawns = 1.05,
     AutoApplyOnRespawn = false,
+    -- Force Spawn Weapons: free-form weapon tokens sent through Town's public
+    -- !s command, independent of the saved kit. P90 included by default.
+    ForceSpawnWeapons = "p90",
+    AutoForceSpawnOnRespawn = false,
 
     -- Armor in Town is spawned as a tool, so its tokens travel in the same
     -- !sts / !s stream as the guns. Friendly names expand to real tokens.
@@ -2799,6 +2803,28 @@ local function spawnList(items)
     spawnKit(table.concat(cleaned, " "), "")
 end
 
+CONFIG.setForceSpawnAuto = function(enabled)
+    CONFIG.AutoForceSpawnOnRespawn = enabled == true
+    if CONFIG.forceSpawnConn then
+        pcall(function()
+            CONFIG.forceSpawnConn:Disconnect()
+        end)
+        CONFIG.forceSpawnConn = nil
+    end
+    if CONFIG.AutoForceSpawnOnRespawn then
+        CONFIG.forceSpawnConn = Library:Connect(LocalPlayer.CharacterAdded, function()
+            task.wait(1.5)
+            if not CONFIG.AutoForceSpawnOnRespawn then
+                return
+            end
+            local words = kitWords(CONFIG.ForceSpawnWeapons)
+            if #words > 0 then
+                spawnList(words)
+            end
+        end)
+    end
+end
+
 local function commandText()
     local words = fullKit(currentKit(), currentArmor())
     return CONFIG.SetSpawnCommand .. " " .. table.concat(words, " ")
@@ -2873,6 +2899,7 @@ local LoadoutPage = Window:Page({ Name = "Loadouts" })
 local ActiveSection = LoadoutPage:Section({ Name = "Active Loadout", Side = 1 })
 local PresetSection = LoadoutPage:Section({ Name = "Presets", Side = 2 })
 local QuickSection  = LoadoutPage:Section({ Name = "Quick Actions", Side = 1 })
+LoadoutPage.forceSpawnSection = LoadoutPage:Section({ Name = "Force Spawn Weapons", Side = 2 })
 
 -- Forward declarations
 local presetDropdown
@@ -3168,6 +3195,52 @@ QuickSection:Label({ Name = "spawn now key" }):Keybind({
     end,
 })
 
+-- Force Spawn Weapons: sends !s <weapon> directly for the listed tokens
+-- without modifying the saved kit. P90 is the default/quick-spawn weapon.
+LoadoutPage.forceSpawnSection:Textbox({
+    Name = "force spawn weapons",
+    Flag = "town_force_spawn_weapons",
+    Default = CONFIG.ForceSpawnWeapons,
+    Placeholder = "p90",
+    Finished = false,
+    Callback = function(value)
+        CONFIG.ForceSpawnWeapons = tostring(value or "")
+    end,
+})
+
+LoadoutPage.forceSpawnSection:Button({
+    Name = "force spawn weapons now",
+    Callback = function()
+        local words = kitWords(CONFIG.ForceSpawnWeapons)
+        if #words == 0 then
+            Library:Notification({ Name = "force spawn list is empty", Time = 3 })
+            return
+        end
+        spawnList(words)
+    end,
+})
+
+LoadoutPage.forceSpawnSection:Button({
+    Name = "force spawn p90",
+    Callback = function()
+        spawnList({ "p90" })
+    end,
+})
+
+LoadoutPage.forceSpawnSection:Toggle({
+    Name = "auto force spawn on respawn",
+    Flag = "town_force_spawn_auto",
+    Default = CONFIG.AutoForceSpawnOnRespawn,
+    Callback = function(value)
+        CONFIG.setForceSpawnAuto(value)
+    end,
+})
+
+LoadoutPage.forceSpawnSection:Label({ Name = "p90 by default; add more weapon tokens separated by spaces" })
+LoadoutPage.forceSpawnSection:Label({ Name = "uses !s <weapon> without changing your saved kit" })
+LoadoutPage.forceSpawnSection:Label({ Name = "auto respawn re-spawns the list after each character spawn" })
+LoadoutPage.forceSpawnSection:Label({ Name = "spawns respect Town's ~1 s chat command cooldown" })
+
 -- ============================================================================
 -- COMBAT / VISUALS
 -- ============================================================================
@@ -3239,6 +3312,17 @@ local Combat = {
     RagebotActive = false,
     -- Anti vote kick: auto-vetoes with !vkveto when a Town vote kick targets us.
     AntiVK = true,
+    -- Server ban bypass: suppresses Tattletale -> Blink TattleReason reports
+    -- (the channel that feeds Krampus/server anti-cheat bans) while keeping
+    -- the Tattle attestation handshake alive. Server-only ban checks (kick on
+    -- join / DataStore / Roblox Ban API) cannot be changed from the client.
+    ServerBanBypass = true,
+    ServerBanBypassAnti = nil,
+    ServerBanBypassOriginal = nil,
+    ServerBanBypassBlocked = 0,
+    ServerBanBypassStatusText = nil,
+    ServerBanBypassLastTattleSig = nil,
+    ServerBanBypassNextCheck = 0,
     -- Built-in anti-aim resolvers (Ethereal-style Resolver section).
     -- ResolvePitch: centre-mass aim when root/head is pitch- or tilt-spoofed.
     -- ResolveDesync: aim at the smoothed torso path when the torso jitters /
@@ -3313,6 +3397,16 @@ local Combat = {
     InstantReload = false,
     FastFire = false,
     FireRate = 2,
+    -- Bullet velocity manipulation (10 st/s .. instant): wraps Town's
+    -- BulletFunctions.Render to draw the visible bullet at the chosen speed
+    -- (instant = hitscan beam). Town hit registration itself is already
+    -- hitscan/client-reported, so this controls bullet travel visuals.
+    BulletVelocity = false,
+    BulletVelocitySpeed = 600,
+    BulletVelocityInstant = false,
+    BulletFunctionsTable = nil,
+    BulletFunctionsOriginal = nil,
+    BulletFunctionsWrapped = false,
     -- Removes gun obstruction: opens world parts directly around the muzzle
     -- and along the first ObstructionRange studs of the camera look so the
     -- gun's own pellet ray is never blocked by a wall at point-blank range.
@@ -14700,6 +14794,12 @@ local function updateFeatures(dt)
         end
     end
 
+    if Combat.ServerBanBypass then
+        if Combat.updateServerBanBypass then
+            Combat.updateServerBanBypass(now)
+        end
+    end
+
     if Combat.NoRecoil then
         applyRecoilTool()
     end
@@ -15763,6 +15863,339 @@ function Visuals.applyNameSpoofer()
 end
 
 -- ---------------------------------------------------------------------------
+-- SERVER BAN BYPASS (Tattletale -> Blink report suppression)
+-- ---------------------------------------------------------------------------
+-- Town's older client anti-cheat (Tattletale) reports violations over Blink's
+-- Anticheat.TattleReason event; the server anti-cheat (Krampus) turns those
+-- reports into kicks / server bans. Wrapping TattleReason.Fire drops the
+-- reason while Tattle.Fire (the challenge attestation) keeps forwarding so the
+-- server does not kick for a missing heartbeat. Client-side code cannot alter
+-- server-authoritative bans (kick on join, DataStore ban lists, Roblox Ban API,
+-- server-only scripts such as LCS_NO-CHEAT) once the server issues them.
+function Combat.banBypassLog(text)
+    local line = tostring(text) .. "\n"
+    local env = getgenv and getgenv() or _G
+    local append = env.appendfile or appendfile
+    local write = env.writefile or writefile
+    if type(append) == "function" then
+        local ok = pcall(append, "negrohax_bypass_log.txt", line)
+        if ok then
+            return
+        end
+    end
+    if type(write) == "function" then
+        pcall(write, "negrohax_bypass_log.txt", line)
+    end
+end
+
+function Combat.refreshServerBanBypassStatus(text)
+    if text then
+        Combat.ServerBanBypassStatusText = text
+    end
+    local label = Hud.banBypassStatus
+    if label then
+        pcall(function()
+            label:SetText(Combat.ServerBanBypassStatusText or "server ban bypass status")
+        end)
+    end
+end
+
+function Combat.findBlinkAnticheat(allowGc)
+    local rs = ReplicatedStorage
+    local paths = {
+        { "Shared", "Blink", "Client" },
+        { "Blink", "Client" },
+        { "GameClient", "Blink", "Client" },
+    }
+    for _, path in ipairs(paths) do
+        local node = rs
+        for _, name in ipairs(path) do
+            node = node and node:FindFirstChild(name)
+        end
+        if node then
+            local ok, mod = pcall(require, node)
+            if ok and type(mod) == "table" and type(mod.Anticheat) == "table" then
+                return mod
+            end
+        end
+    end
+    local shared = rs:FindFirstChild("Shared")
+    local blinkFolder = shared and shared:FindFirstChild("Blink")
+    if blinkFolder then
+        local ok, mod = pcall(require, blinkFolder)
+        if ok and type(mod) == "table" and type(mod.Anticheat) == "table" then
+            return mod
+        end
+    end
+    if allowGc and type(getgc) == "function" then
+        local okG, gc = pcall(getgc, true)
+        if okG and type(gc) == "table" then
+            for _, value in ipairs(gc) do
+                if typeof(value) == "table" then
+                    local okA, anti = pcall(function()
+                        return value.Anticheat
+                    end)
+                    if okA and type(anti) == "table"
+                        and type(anti.Tattle) == "table"
+                        and type(anti.TattleReason) == "table"
+                        and type(anti.TattleReason.Fire) == "function" then
+                        return value
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function Combat.restoreServerBanBypass()
+    local anti = Combat.ServerBanBypassAnti
+    local orig = Combat.ServerBanBypassOriginal
+    if anti and orig then
+        pcall(function()
+            if orig.TattleReason and anti.TattleReason then
+                anti.TattleReason.Fire = orig.TattleReason
+            end
+            if orig.Tattle and anti.Tattle then
+                anti.Tattle.Fire = orig.Tattle
+            end
+        end)
+    end
+    Combat.ServerBanBypassAnti = nil
+    Combat.ServerBanBypassOriginal = nil
+    Combat.ServerBanBypassLastTattleSig = nil
+end
+
+function Combat.setupServerBanBypass(allowGc)
+    if Combat.ServerBanBypass ~= true then
+        Combat.refreshServerBanBypassStatus("server ban bypass off")
+        return false
+    end
+    if Combat.ServerBanBypassAnti then
+        return true
+    end
+    local blink = Combat.findBlinkAnticheat(allowGc ~= false)
+    if not blink then
+        Combat.refreshServerBanBypassStatus("no Tattletale/Blink client anticheat loaded on this server")
+        return false
+    end
+    local anti = blink.Anticheat
+    if type(anti.TattleReason) ~= "table" or type(anti.TattleReason.Fire) ~= "function" then
+        Combat.refreshServerBanBypassStatus("Blink found, TattleReason.Fire unavailable")
+        return false
+    end
+    local orig = {
+        TattleReason = anti.TattleReason.Fire,
+        Tattle = type(anti.Tattle) == "table" and type(anti.Tattle.Fire) == "function" and anti.Tattle.Fire or nil,
+    }
+    anti.TattleReason.Fire = function(reason, ...)
+        if Combat.ServerBanBypass ~= true then
+            return orig.TattleReason(reason, ...)
+        end
+        Combat.ServerBanBypassBlocked = (Combat.ServerBanBypassBlocked or 0) + 1
+        if Combat.ServerBanBypassBlocked <= 300 then
+            Combat.banBypassLog("BLOCKED_REASON " .. tostring(reason))
+        end
+        return nil
+    end
+    if orig.Tattle and type(anti.Tattle) == "table" then
+        local tattleOrig = orig.Tattle
+        anti.Tattle.Fire = function(payload, ...)
+            if Combat.ServerBanBypass == true and type(payload) == "table" then
+                local sig = table.concat({
+                    tostring(payload.Mask), tostring(payload.AuxMask),
+                    tostring(payload.AuxMask2), tostring(payload.RanMask),
+                    tostring(payload.State),
+                }, ",")
+                if sig ~= Combat.ServerBanBypassLastTattleSig then
+                    Combat.ServerBanBypassLastTattleSig = sig
+                    Combat.banBypassLog("TATTLE " .. sig .. " echo=" .. tostring(payload.Echo)
+                        .. " epoch=" .. tostring(payload.Epoch))
+                end
+            end
+            return tattleOrig(payload, ...)
+        end
+    end
+    Combat.ServerBanBypassAnti = anti
+    Combat.ServerBanBypassOriginal = orig
+    Combat.refreshServerBanBypassStatus("Tattletale report suppression active (Blink connected)")
+    return true
+end
+
+function Combat.updateServerBanBypass(now)
+    if Combat.ServerBanBypass == true and not Combat.ServerBanBypassAnti then
+        if now >= (Combat.ServerBanBypassNextCheck or 0) then
+            Combat.ServerBanBypassNextCheck = now + 5
+            Combat.setupServerBanBypass(false)
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- BULLET VELOCITY (visible bullet / tracer travel speed: 10 st/s .. instant)
+-- ---------------------------------------------------------------------------
+-- Town's GunScript sends its hit records immediately (hitscan); the visible
+-- bullet is drawn by ReplicatedStorage.BulletFunctions.Render. Wrapping that
+-- function lets the bullet orb travel at the selected studs/second, or show an
+-- instant hitscan beam. The original Render still runs with a transparent
+-- bullet so bullet holes / impact effects / suppression visuals keep working.
+function Combat.restoreBulletVelocityHook()
+    local tbl = Combat.BulletFunctionsTable
+    local original = Combat.BulletFunctionsOriginal
+    if tbl and original then
+        pcall(function()
+            tbl.Render = original
+        end)
+    end
+    Combat.BulletFunctionsTable = nil
+    Combat.BulletFunctionsOriginal = nil
+    Combat.BulletFunctionsWrapped = false
+end
+
+function Combat.installBulletVelocityHook()
+    if Combat.BulletFunctionsWrapped then
+        return true
+    end
+    local module = ReplicatedStorage:FindFirstChild("BulletFunctions")
+    if not module then
+        return false
+    end
+    local ok, tbl = pcall(require, module)
+    if not ok or type(tbl) ~= "table" or type(tbl.Render) ~= "function" then
+        return false
+    end
+    local original = tbl.Render
+    local wrappedRender = function(player, p56, p57, p58, p59, hits, pellets, handle, range, supp, suppRange)
+        if Combat.BulletVelocity ~= true or player ~= LocalPlayer then
+            return original(player, p56, p57, p58, p59, hits, pellets, handle, range, supp, suppRange)
+        end
+        -- Run the original renderer with a fully transparent bullet so bullet
+        -- holes/effects/suppression still spawn, then draw our own bullet.
+        pcall(original, player, p56, p57, p58, 1, hits, pellets, handle, range, supp, suppRange)
+        if Combat.spawnVelocityBullets then
+            Combat.spawnVelocityBullets(p57, p58, p59, hits)
+        end
+        return nil
+    end
+    local okSet = pcall(function()
+        tbl.Render = wrappedRender
+    end)
+    if not okSet then
+        Combat.BulletFunctionsTable = nil
+        Combat.BulletFunctionsOriginal = nil
+        Combat.BulletFunctionsWrapped = false
+        return false
+    end
+    Combat.BulletFunctionsTable = tbl
+    Combat.BulletFunctionsOriginal = original
+    Combat.BulletFunctionsWrapped = true
+    return true
+end
+
+function Combat.spawnVelocityBullets(color, bulletTransparency, trailTransparency, hits)
+    local camera = Workspace.CurrentCamera
+    if not (camera and type(hits) == "table") then
+        return
+    end
+    local speed = math.clamp(tonumber(Combat.BulletVelocitySpeed) or 600, 10, 2000)
+    local instant = Combat.BulletVelocityInstant == true
+    local alpha = tonumber(trailTransparency) or 0
+    if alpha < 0 then
+        alpha = 0
+    end
+    alpha = math.clamp(alpha, 0, 1)
+    local color3 = Color3.fromRGB(255, 255, 255)
+    if typeof(color) == "BrickColor" then
+        color3 = color.Color
+    elseif typeof(color) == "Color3" then
+        color3 = color
+    end
+    local tweenService = game:GetService("TweenService")
+    local debris = game:GetService("Debris")
+
+    local function stylePart(part)
+        part.Name = "NegrohaxVelocityBullet"
+        part.Anchored = true
+        part.CanCollide = false
+        part.CanQuery = false
+        part.CanTouch = false
+        part.CastShadow = false
+        part.Material = Enum.Material.Neon
+        pcall(function()
+            part.BrickColor = color
+        end)
+    end
+
+    for _, segments in pairs(hits) do
+        if type(segments) == "table" then
+            for _, segment in ipairs(segments) do
+                if type(segment) == "table" then
+                    local origin = segment[5]
+                    local target = segment[2]
+                    if typeof(origin) == "Vector3" and typeof(target) == "Vector3" then
+                        local delta = target - origin
+                        local dist = delta.Magnitude
+                        if dist > 0.05 then
+                            if instant then
+                                local beam = Instance.new("Part")
+                                stylePart(beam)
+                                beam.Transparency = alpha
+                                beam.Size = Vector3.new(0.2, 0.2, dist)
+                                beam.CFrame = CFrame.lookAt((origin + target) * 0.5, target)
+                                beam.Parent = camera
+                                debris:AddItem(beam, 0.08)
+                            else
+                                local orb = Instance.new("Part")
+                                stylePart(orb)
+                                orb.Transparency = alpha
+                                orb.Size = Vector3.new(0.2, 0.2, 0.2)
+                                orb.Shape = Enum.PartType.Ball
+                                orb.CFrame = CFrame.lookAt(origin, target)
+                                local mesh = Instance.new("SpecialMesh")
+                                mesh.MeshType = Enum.MeshType.Sphere
+                                mesh.Scale = Vector3.new(0.5, 0.5, 1)
+                                mesh.Parent = orb
+                                local a0 = Instance.new("Attachment")
+                                a0.Name = "VelocityTrail0"
+                                a0.Position = Vector3.new(0, 0.06, 0)
+                                a0.Parent = orb
+                                local a1 = Instance.new("Attachment")
+                                a1.Name = "VelocityTrail1"
+                                a1.Position = Vector3.new(0, -0.06, 0)
+                                a1.Parent = orb
+                                local trail = Instance.new("Trail")
+                                trail.Attachment0 = a0
+                                trail.Attachment1 = a1
+                                trail.FaceCamera = true
+                                trail.LightEmission = 1
+                                trail.Lifetime = 0.18
+                                trail.MinLength = 0
+                                trail.WidthScale = NumberSequence.new(0.6)
+                                trail.Color = ColorSequence.new(color3)
+                                trail.Transparency = NumberSequence.new({
+                                    NumberSequenceKeypoint.new(0, alpha),
+                                    NumberSequenceKeypoint.new(1, 1),
+                                })
+                                trail.Parent = orb
+                                orb.Parent = camera
+                                local duration = math.clamp(dist / speed, 0.001, 30)
+                                local tween = tweenService:Create(
+                                    orb,
+                                    TweenInfo.new(duration, Enum.EasingStyle.Linear),
+                                    { CFrame = CFrame.lookAt(target, target + delta) }
+                                )
+                                tween:Play()
+                                debris:AddItem(orb, duration + 0.3)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
 -- ANTI VOTE KICK
 -- ---------------------------------------------------------------------------
 -- Town vote kick (current layout, verified live):
@@ -16320,6 +16753,25 @@ local function cleanupFeatures()
     if Combat.restoreAntiAim then
         Combat.restoreAntiAim()
     end
+    Combat.ServerBanBypass = false
+    if Combat.restoreServerBanBypass then
+        Combat.restoreServerBanBypass()
+    end
+    Combat.ServerBanBypassBlocked = 0
+    Combat.ServerBanBypassNextCheck = 0
+    Combat.BulletVelocity = false
+    Combat.BulletVelocitySpeed = 600
+    Combat.BulletVelocityInstant = false
+    if Combat.restoreBulletVelocityHook then
+        Combat.restoreBulletVelocityHook()
+    end
+    if CONFIG.forceSpawnConn then
+        pcall(function()
+            CONFIG.forceSpawnConn:Disconnect()
+        end)
+        CONFIG.forceSpawnConn = nil
+    end
+    CONFIG.AutoForceSpawnOnRespawn = false
 
     Combat.SilentAim = false
     Bullet.Silent.Target, Bullet.Silent.Char = nil, nil
@@ -16484,6 +16936,7 @@ end
 local CombatPage = Window:Page({ Name = "Combat" })
 local AimSection = CombatPage:Section({ Name = "Aimbot", Side = 1 })
 local AimInfo = CombatPage:Section({ Name = "Aim Info", Side = 2 })
+Hud.bulletVelocitySection = CombatPage:Section({ Name = "Bullet Velocity", Side = 1 })
 Hud.fovSection = CombatPage:Section({ Name = "FOV Circle", Side = 2 })
 Hud.resolverSection = CombatPage:Section({ Name = "Resolver", Side = 2 })
 
@@ -17158,6 +17611,50 @@ AimInfo:Slider({
         end
     end,
 })
+
+Hud.bulletVelocitySection:Toggle({
+    Name = "bullet velocity",
+    Flag = "town_bullet_velocity",
+    Default = Combat.BulletVelocity,
+    Callback = function(value)
+        Combat.BulletVelocity = value
+        if value then
+            Combat.installBulletVelocityHook()
+        end
+    end,
+})
+
+Hud.bulletVelocitySection:Slider({
+    Name = "bullet velocity speed",
+    Flag = "town_bullet_velocity_speed",
+    Min = 10,
+    Max = 2000,
+    Default = Combat.BulletVelocitySpeed,
+    Step = 10,
+    Suffix = " st/s",
+    Callback = function(value)
+        Combat.BulletVelocitySpeed = value
+    end,
+})
+
+Hud.bulletVelocitySection:Toggle({
+    Name = "instant bullet velocity",
+    Flag = "town_bullet_velocity_instant",
+    Default = Combat.BulletVelocityInstant,
+    Callback = function(value)
+        Combat.BulletVelocityInstant = value
+        if Combat.BulletVelocity then
+            Combat.installBulletVelocityHook()
+        end
+    end,
+})
+
+Hud.bulletVelocitySection:Label({ Name = "10-2000 st/s visible bullet speed; instant = hitscan beam" })
+Hud.bulletVelocitySection:Label({ Name = "manipulates bullet travel visuals; Town hits are already hitscan" })
+Hud.bulletVelocitySection:Label({ Name = "bullet holes, impact effects and suppression stay on" })
+if Combat.installBulletVelocityHook then
+    Combat.installBulletVelocityHook()
+end
 
 AimInfo:Toggle({
     Name = "no gun obstruction",
@@ -19297,6 +19794,7 @@ local function townSettingsTail()
         local MoveSection = MiscPage:Section({ Name = "Movement", Side = 2 })
         local SoundSection = MiscPage:Section({ Name = "Sounds", Side = 2 })
         local NameVkSection = MiscPage:Section({ Name = "Name / Vote Kick", Side = 2 })
+Hud.banBypassSection = MiscPage:Section({ Name = "Server Ban Bypass", Side = 2 })
         local HitboxSection = MiscPage:Section({ Name = "Hitbox Expander", Side = 1 })
 
         ListsSection:Toggle({
@@ -20107,6 +20605,29 @@ local function townSettingsTail()
 
         Visuals.applyNameSpoofer()
         Hud.setupAntiVK()
+
+        Hud.banBypassSection:Toggle({
+            Name = "server ban bypass",
+            Flag = "town_ban_bypass",
+            Default = Combat.ServerBanBypass,
+            Callback = function(value)
+                Combat.ServerBanBypass = value
+                if value then
+                    Combat.setupServerBanBypass(true)
+                else
+                    Combat.restoreServerBanBypass()
+                    Combat.refreshServerBanBypassStatus("server ban bypass off")
+                end
+            end,
+        })
+
+        Hud.banBypassStatus = Hud.banBypassSection:Label({ Name = "server ban bypass status" })
+        Hud.banBypassSection:Label({ Name = "drops Tattletale -> Blink TattleReason reports (Krampus ban source)" })
+        Hud.banBypassSection:Label({ Name = "keeps the Tattle attestation handshake alive (no missing-heartbeat kick)" })
+        Hud.banBypassSection:Label({ Name = "dropped reasons are logged to negrohax_bypass_log.txt" })
+        Hud.banBypassSection:Label({ Name = "server-only bans (kick on join / DataStore / Roblox Ban API) cannot be changed from the client" })
+        Hud.banBypassSection:Label({ Name = "no Blink/Tattletale loaded = nothing to suppress (current Town uses a server-only script)" })
+        Combat.setupServerBanBypass(false)
 
         Hud.playerSig = nil
         Hud.listAt = 0
