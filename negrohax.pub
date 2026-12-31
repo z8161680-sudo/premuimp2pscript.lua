@@ -3670,6 +3670,14 @@ local Visuals = {
     ViewModelX = 0,
     ViewModelY = 0,
     ViewModelZ = 0,
+    -- Viewmodel spin: rotates the held first-person gun/arms model around its
+    -- pivot after Town's camera script positions it. Purely visual; the camera
+    -- and aim are untouched.
+    ViewModelSpin = false,
+    ViewModelSpinSpeed = 180,
+    ViewModelSpinAxis = "Yaw",
+    viewModelSpinAngle = 0,
+    viewModelSpinLast = nil,
     -- Hit markers / damage numbers.
     HitMarkers = true,
     HitMarkerSize = 10,
@@ -7758,6 +7766,38 @@ function Visuals.applyViewModelOffset()
             value.Value = target
         end)
     end
+end
+
+function Visuals.updateViewModelSpin(now)
+    if Visuals.ViewModelSpin ~= true then
+        Visuals.viewModelSpinLast = nil
+        Visuals.viewModelSpinAngle = 0
+        return
+    end
+    local cam = Workspace.CurrentCamera
+    local fake = cam and cam:FindFirstChild("Torso")
+    if not (fake and fake:IsA("BasePart")) then
+        Visuals.viewModelSpinLast = nil
+        return
+    end
+    local previous = Visuals.viewModelSpinLast
+    local dt = previous and math.clamp(now - previous, 0, 0.1) or 0
+    Visuals.viewModelSpinLast = now
+    local speed = tonumber(Visuals.ViewModelSpinSpeed) or 180
+    local angle = ((Visuals.viewModelSpinAngle or 0) + speed * dt) % 360
+    Visuals.viewModelSpinAngle = angle
+    local axis = Visuals.ViewModelSpinAxis or "Yaw"
+    local rotation
+    if axis == "Roll" then
+        rotation = CFrame.Angles(0, 0, math.rad(angle))
+    elseif axis == "Pitch" then
+        rotation = CFrame.Angles(math.rad(angle), 0, 0)
+    else
+        rotation = CFrame.Angles(0, math.rad(angle), 0)
+    end
+    pcall(function()
+        fake.CFrame = fake.CFrame * rotation
+    end)
 end
 
 -- Zero recoil at the source: Town's GunScript builds its per-shot camera kick
@@ -15848,6 +15888,12 @@ local function updateFeatures(dt)
         Visuals.applyViewModelOffset()
     end
 
+    if Visuals.ViewModelSpin or Visuals.viewModelSpinLast then
+        if Visuals.updateViewModelSpin then
+            Visuals.updateViewModelSpin(now)
+        end
+    end
+
     -- Ghost chams: client-only ghost clones at backtrack / extrapolation spots.
     if Visuals.updateGhosts then
         Visuals.updateGhosts(now)
@@ -16691,6 +16737,11 @@ local function cleanupFeatures()
     end
 
     Visuals.ViewModelX, Visuals.ViewModelY, Visuals.ViewModelZ = 0, 0, 0
+    Visuals.ViewModelSpin = false
+    Visuals.ViewModelSpinSpeed = 180
+    Visuals.ViewModelSpinAxis = "Yaw"
+    Visuals.viewModelSpinAngle = 0
+    Visuals.viewModelSpinLast = nil
     if Visuals.applyViewModelOffset then
         Visuals.applyViewModelOffset()
     end
@@ -19720,7 +19771,44 @@ Hud.cameraSection:Slider({
     end,
 })
 
+Hud.cameraSection:Toggle({
+    Name = "viewmodel spin",
+    Flag = "town_viewmodel_spin",
+    Default = Visuals.ViewModelSpin,
+    Callback = function(value)
+        Visuals.ViewModelSpin = value
+        if not value then
+            Visuals.viewModelSpinLast = nil
+            Visuals.viewModelSpinAngle = 0
+        end
+    end,
+})
+
+Hud.cameraSection:Slider({
+    Name = "viewmodel spin speed",
+    Flag = "town_viewmodel_spin_speed",
+    Min = 30,
+    Max = 1440,
+    Default = Visuals.ViewModelSpinSpeed,
+    Step = 10,
+    Suffix = " deg/s",
+    Callback = function(value)
+        Visuals.ViewModelSpinSpeed = value
+    end,
+})
+
+Hud.cameraSection:Dropdown({
+    Name = "viewmodel spin axis",
+    Flag = "town_viewmodel_spin_axis",
+    Items = { "Yaw", "Roll", "Pitch" },
+    Default = Visuals.ViewModelSpinAxis,
+    Callback = function(value)
+        Visuals.ViewModelSpinAxis = value
+    end,
+})
+
 Hud.cameraSection:Label({ Name = "offsets the held gun's ViewModelOffset; 0 = default" })
+Hud.cameraSection:Label({ Name = "viewmodel spin rotates the gun/arms model; camera and aim stay normal" })
 Hud.cameraSection:Label({ Name = "fov / no bob / no recoil live in World and Aimbot" })
 
 Hud.cameraSection:Toggle({
