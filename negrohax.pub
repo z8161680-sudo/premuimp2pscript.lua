@@ -3235,6 +3235,7 @@ local Combat = {
     RagebotPoint = nil,
     RagebotNextPick = 0,
     RagebotCheckAt = 0,
+    RagebotRescanAt = 0,
     RagebotActive = false,
     -- Anti vote kick: auto-sends !vkNo when a Town vote kick targets us.
     AntiVK = true,
@@ -4393,19 +4394,29 @@ function TownShot.ignored(part)
         or parent.ClassName == "Tool"
 end
 
--- Shots keep going through glass outside Private Building Areas (the gun adds
--- the glass hit and continues the same pellet to whatever is behind it).
+-- Targeting glass: every Glass-material part is see-through / shoot-through
+-- for targeting (ESP visibility, aimbot, silent aim, ragebot, multipoint,
+-- ghost chams, manip), including private-building windows.
 function TownShot.glass(part)
     return part ~= nil
         and not part:IsA("Terrain")
         and part.Material == Enum.Material.Glass
+end
+
+-- Real-gun glass rule (matches GunScript): the real pellet only passes glass
+-- outside Private Building Areas; private-building glass stops the real shot,
+-- so silent/manip packets must still be sent for targets behind it.
+function TownShot.shotGlass(part)
+    return TownShot.glass(part)
         and part:FindFirstAncestor("Private Building Areas") == nil
 end
 
 -- Same fan-out as GunScript RayCast2: cast from origin + direction * 0.01,
 -- ignore parts Town ignores, accumulate them in the cast filter and try again
 -- (up to 500 ignored parts). Returns the first part Town considers a blocker.
-function TownShot.rayCast(origin, direction, distance, exclude)
+-- With `realShot` set, private-building glass is treated as a blocker like the
+-- real gun; otherwise all glass is passed through for targeting/tracers.
+function TownShot.rayCast(origin, direction, distance, exclude, realShot)
     if not (origin and direction and distance and distance > 0) then
         return nil
     end
@@ -4430,7 +4441,15 @@ function TownShot.rayCast(origin, direction, distance, exclude)
         end
 
         local hit = result.Instance
-        if not hit or (not TownShot.ignored(hit) and not TownShot.glass(hit)) then
+        local passesGlass = false
+        if hit then
+            if realShot then
+                passesGlass = TownShot.shotGlass(hit)
+            else
+                passesGlass = TownShot.glass(hit)
+            end
+        end
+        if not hit or (not TownShot.ignored(hit) and not passesGlass) then
             return result
         end
 
@@ -4463,12 +4482,15 @@ local function lineClear(part, char, pos)
 
     local origin = Camera.CFrame.Position
     local delta = (pos or part.Position) - origin
-    if delta.Magnitude < 1e-3 then
+    local distance = delta.Magnitude
+    if distance < 1e-3 then
         return true
     end
 
-    rayParams.FilterDescendantsInstances = LocalPlayer.Character and { LocalPlayer.Character } or {}
-    local result = Workspace:Raycast(origin, delta, rayParams)
+    -- Real-gun rules: normal glass is clear (the pellet passes and would hit),
+    -- private-building glass blocks the real shot so a manip packet is needed.
+    local exclude = LocalPlayer.Character and { LocalPlayer.Character } or {}
+    local result = TownShot.rayCast(origin, delta.Unit, distance, exclude, true)
     return result == nil or result.Instance:IsDescendantOf(char)
 end
 
@@ -4490,12 +4512,12 @@ end
 -- cover already opened by a bullet feature, or cover thin enough for the
 -- active wallbang budget. The server hit packet uses the same rule, so the ESP
 -- "visible" tint cannot report a target the gun cannot damage.
-local function isVisible(part, char, pos)
-    if not (Camera and part and part.Parent) then
+local function isVisible(part, char, pos, originOverride)
+    if not ((originOverride or Camera) and part and part.Parent) then
         return false
     end
 
-    local origin = Camera.CFrame.Position
+    local origin = originOverride or Camera.CFrame.Position
     local delta = (pos or part.Position) - origin
     local distance = delta.Magnitude
     if distance < 1e-3 then
@@ -4507,36 +4529,101 @@ local function isVisible(part, char, pos)
     local spent = 0
     local position = origin
     local remaining = distance
-    rayParams.FilterDescendantsInstances = LocalPlayer.Character and { LocalPlayer.Character } or {}
+    local filter = {}
+    local lc = LocalPlayer.Character
+    if lc then
+        filter[1] = lc
+    end
+    rayParams.FilterDescendantsInstances = filter
 
-    for _ = 1, 12 do
+    for _ = 1, 48 do
+        if remaining <= 0.01 then
+            return true
+        end
         local result = Workspace:Raycast(position, dir * remaining, rayParams)
         if not result then
             return true
         end
 
         local hit = result.Instance
-        if hit:IsDescendantOf(char) then
+        if char and hit:IsDescendantOf(char) then
             return true
-        end
-
-        if budget <= 0 then
-            return false
-        end
-
-        spent += partThickness(hit, dir)
-        if spent > budget then
-            return false
         end
 
         local step = (result.Position - position).Magnitude
-        position = result.Position + dir * 0.05
-        remaining -= step + 0.05
-        if remaining <= 0.25 then
-            return true
+        if step < 1e-4 then
+            table.insert(filter, hit)
+            rayParams.FilterDescendantsInstances = filter
+            position = result.Position + dir * 0.01
+            remaining -= 0.01
+        elseif TownShot.ignored(hit) or TownShot.glass(hit) then
+            -- Glass and parts Town's pellet ignores never spend cover budget
+            -- and never hide a target; filter them and keep walking the line.
+            table.insert(filter, hit)
+            rayParams.FilterDescendantsInstances = filter
+            position = result.Position + dir * 0.01
+            remaining -= step + 0.01
+        else
+            if budget <= 0 then
+                return false
+            end
+
+            spent += partThickness(hit, dir)
+            if spent > budget then
+                return false
+            end
+
+            position = result.Position + dir * 0.05
+            remaining -= step + 0.05
         end
     end
 
+    return false
+end
+
+-- Shot line-of-sight for the ragebot / silent aim. Checks the exposed local
+-- character (Head, held muzzle, camera) instead of only the camera rig: with
+-- third-person zoom or Quick Peek the camera can still sit behind the corner
+-- while the character body is already out and able to shoot. Origins that
+-- coincide (first person) are only raycast once.
+function Combat.shotVisible(part, char, pos)
+    if not (part and part.Parent) then
+        return false
+    end
+    local lc = LocalPlayer.Character
+    local head = lc and lc:FindFirstChild("Head")
+    local headPos = head and head:IsA("BasePart") and head.Position or nil
+    if headPos and isVisible(part, char, pos, headPos) then
+        return true
+    end
+    local tool = lc and lc:FindFirstChildOfClass("Tool")
+    local handle = tool and tool:FindFirstChild("Handle")
+    if handle and handle:IsA("BasePart") then
+        local hp = handle.Position
+        if not headPos or (hp - headPos).Magnitude >= 1.5 then
+            if isVisible(part, char, pos, hp) then
+                return true
+            end
+        end
+    end
+    if Camera then
+        local camPos = Camera.CFrame.Position
+        if not headPos or (camPos - headPos).Magnitude >= 1.5 then
+            if isVisible(part, char, pos, camPos) then
+                return true
+            end
+        end
+    end
+    -- Character exists but has no head part yet: still try root as a fallback.
+    if lc and not headPos then
+        local root = lc:FindFirstChild("HumanoidRootPart") or lc.PrimaryPart
+        if root and root:IsA("BasePart") then
+            local rp = root.Position + Vector3.new(0, 1.1, 0)
+            if isVisible(part, char, pos, rp) then
+                return true
+            end
+        end
+    end
     return false
 end
 
@@ -9991,7 +10078,7 @@ function Combat.multipointPoint(part, base, char)
             end
         end
     end
-    if best ~= base and Combat.VisibleCheck and char and not isVisible(part, char, best) then
+    if best ~= base and Combat.VisibleCheck and char and not Combat.shotVisible(part, char, best) then
         best = base
     end
     return best
@@ -10003,6 +10090,90 @@ function Combat.aimPoint(part, now, char, withLead)
         return base
     end
     return Combat.multipointPoint(part, base, char or (part and part.Parent))
+end
+
+-- Visibility-corrected ragebot aim point. Backtrack / extrapolation / multipoint
+-- can put the chosen point behind the corner the target is currently peeking
+-- out from, so when that point is hidden fall back to the target part's live
+-- position before treating the target as not visible.
+function Combat.ragebotVisiblePoint(part, now, char, withLead)
+    if not (part and part.Parent) then
+        return nil
+    end
+    local point = Combat.aimPoint(part, now, char, withLead)
+    if Combat.VisibleCheck ~= true then
+        return point
+    end
+    if point and Combat.shotVisible(part, char, point) then
+        return point
+    end
+    local live = part.Position
+    if (not point or (live - point).Magnitude > 0.15) and Combat.shotVisible(part, char, live) then
+        return live
+    end
+    return nil
+end
+
+-- Picks the ragebot aim part + visible point. The configured target part
+-- (usually Head) is preferred; if it is behind cover while another body part
+-- (torso, arms) is exposed around a corner, that exposed part is used instead.
+function Combat.ragebotTargetPart(char, now, withLead)
+    if not (char and char.Parent and Camera) then
+        return nil, nil
+    end
+    local origin = Camera.CFrame.Position
+    local look = Camera.CFrame.LookVector
+    local preferred = getAimPart(char, origin, look)
+    if not (preferred and preferred:IsA("BasePart")) then
+        return nil, nil
+    end
+    if Combat.VisibleCheck ~= true then
+        return preferred, Combat.ragebotVisiblePoint(preferred, now, char, withLead)
+    end
+
+    local function resolve(part, allowCorners)
+        if not (part and part.Parent and part:IsA("BasePart")) then
+            return nil, nil
+        end
+        local centerVisible = Combat.shotVisible(part, char, part.Position)
+        if not centerVisible and not allowCorners then
+            return nil, nil
+        end
+        local point = Combat.ragebotVisiblePoint(part, now, char, withLead)
+        if point then
+            return part, point
+        end
+        if centerVisible then
+            return part, part.Position
+        end
+        return nil, nil
+    end
+
+    local pickedPart, pickedPoint = resolve(preferred, true)
+    if pickedPart then
+        return pickedPart, pickedPoint
+    end
+
+    -- Exposed fallback parts around cover: torso first, then arms.
+    local fallbacks = {}
+    if char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") then
+        fallbacks = {
+            "UpperTorso", "Torso",
+            "LeftUpperArm", "RightUpperArm", "Left Arm", "Right Arm",
+        }
+    else
+        fallbacks = { "HumanoidRootPart", "LeftUpperArm", "RightUpperArm" }
+    end
+    for _, name in ipairs(fallbacks) do
+        local alt = char:FindFirstChild(name)
+        if alt and alt ~= preferred and alt:IsA("BasePart") then
+            local altPart, altPoint = resolve(alt, false)
+            if altPart then
+                return altPart, altPoint
+            end
+        end
+    end
+    return nil, nil
 end
 
 -- Target picker used by silent aim and the ragebot. It mirrors the scoring /
@@ -10030,7 +10201,7 @@ function Combat.pickTargetInFov(center, radius, now, withLead)
                 local point = Combat.aimPoint(part, now, char, withLead == true)
                 local score = targetScore(part, center, radius, byDistance, origin, point)
                 if score and score < bestScore then
-                    if not Combat.VisibleCheck or isVisible(part, char, point) then
+                    if not Combat.VisibleCheck or Combat.shotVisible(part, char, point) then
                         best, bestChar, bestPoint, bestScore = part, char, point, score
                     end
                 end
@@ -10059,14 +10230,11 @@ function Combat.pickRagebotTarget(now, withLead)
     for _, plr in ipairs(Players:GetPlayers()) do
         local char = espTarget(plr)
         if char and char ~= localChar then
-            local part = getAimPart(char, origin, look)
-            if part and part:IsA("BasePart") then
-                local point = Combat.aimPoint(part, now, char, withLead == true)
+            local part, point = Combat.ragebotTargetPart(char, now, withLead == true)
+            if part and point then
                 local score = Combat.ragebotScore(point, origin, look)
                 if score and score < bestScore then
-                    if not Combat.VisibleCheck or isVisible(part, char, point) then
-                        best, bestChar, bestPoint, bestScore = part, char, point, score
-                    end
+                    best, bestChar, bestPoint, bestScore = part, char, point, score
                 end
             end
         end
@@ -10507,6 +10675,7 @@ function Combat.resetRagebot()
     Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
     Combat.RagebotNextPick = 0
     Combat.RagebotCheckAt = 0
+    Combat.RagebotRescanAt = 0
     Combat.RagebotActive = false
     if Combat.RagebotClickVim then
         local vim = Combat.RagebotClickVim
@@ -10535,7 +10704,7 @@ function Combat.fireRagebotClick()
         local fired = pcall(vim.SendMouseButtonEvent, vim, 0, 0, 0, true, game, 0)
         if fired then
             Combat.RagebotClickVim = vim
-            Combat.RagebotReleaseAt = os.clock() + 0.04
+            Combat.RagebotReleaseAt = os.clock() + 0.025
             return true
         end
     end
@@ -10578,6 +10747,7 @@ function Combat.updateRagebot(now)
         if not active then
             Combat.RagebotNextPick = 0
             Combat.RagebotCheckAt = 0
+            Combat.RagebotRescanAt = 0
         end
         return
     end
@@ -10585,6 +10755,7 @@ function Combat.updateRagebot(now)
     local origin = Camera.CFrame.Position
     local look = Camera.CFrame.LookVector
     local part, char, point
+    local st = Combat
 
     -- 1) An active aimbot lock always wins so ragebot + aimbot stay on the
     -- same target.
@@ -10593,34 +10764,55 @@ function Combat.updateRagebot(now)
         local _, lockChar = playerFromPart(lockPart)
         if lockChar and lockChar.Parent then
             part, char = lockPart, lockChar
-            point = Combat.aimPoint(part, now, char, true)
-            Combat.RagebotCheckAt = now + 0.045
+            point = st.ragebotVisiblePoint(part, now, char, true)
+            if not point then
+                part, point = st.ragebotTargetPart(char, now, true)
+                if not part then
+                    part, char = lockPart, lockChar
+                end
+            end
+            Combat.RagebotCheckAt = now + 0.025
         end
     end
 
     -- 2) Keep the current ragebot target while it is still eligible and in
-    -- range. This makes the ragebot sticky without an all-player scan every
-    -- frame. Ragebot is 360-degree, so targets behind the camera stay valid.
-    -- Full validation (espTarget + backtrack/extrapolation point + optional
-    -- visibility raycasts) is throttled to ~22 Hz; between checks only a cheap
-    -- parent/health test runs and the cached point is reused.
+    -- range. Ragebot is 360-degree, so targets behind the camera stay valid.
+    -- Full validation (espTarget + visible target part + backtrack /
+    -- extrapolation point) runs at ~40 Hz; a ~4 Hz rescan lets a better target
+    -- replace it. Between validation ticks only a cheap health check runs.
     local cachedPart, cachedChar = Combat.RagebotPart, Combat.RagebotChar
     if not part and cachedPart and cachedChar and cachedPart.Parent and cachedChar.Parent then
         if now >= (Combat.RagebotCheckAt or 0) then
-            Combat.RagebotCheckAt = now + 0.045
+            Combat.RagebotCheckAt = now + 0.025
             local plr = Players:GetPlayerFromCharacter(cachedChar)
             if plr and espTarget(plr) == cachedChar then
-                local cachedPoint = Combat.aimPoint(cachedPart, now, cachedChar, true)
-                local score = Combat.ragebotScore(cachedPoint, origin, look)
-                if score and (not Combat.VisibleCheck or isVisible(cachedPart, cachedChar, cachedPoint)) then
-                    part, char, point = cachedPart, cachedChar, cachedPoint
+                if now >= (Combat.RagebotRescanAt or 0) then
+                    Combat.RagebotRescanAt = now + 0.25
+                    local pickedPart, pickedChar, pickedPoint = Combat.pickRagebotTarget(now, true)
+                    if pickedPart and pickedChar and pickedPoint then
+                        part, char, point = pickedPart, pickedChar, pickedPoint
+                    end
+                end
+                if not part then
+                    local visPart, visPoint = st.ragebotTargetPart(cachedChar, now, true)
+                    if visPart and visPoint then
+                        local score = Combat.ragebotScore(visPoint, origin, look)
+                        if score then
+                            part, char, point = visPart, cachedChar, visPoint
+                        end
+                    end
+                end
+                if part then
+                    Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = part, char, point
                 else
                     Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
                     Combat.RagebotCheckAt = 0
+                    Combat.RagebotNextPick = 0
                 end
             else
                 Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
                 Combat.RagebotCheckAt = 0
+                Combat.RagebotNextPick = 0
             end
         else
             local cachedHum = cachedChar:FindFirstChildOfClass("Humanoid")
@@ -10630,22 +10822,26 @@ function Combat.updateRagebot(now)
             else
                 Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
                 Combat.RagebotCheckAt = 0
+                Combat.RagebotNextPick = 0
             end
         end
     elseif not part and cachedPart and cachedChar then
         Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
         Combat.RagebotCheckAt = 0
+        Combat.RagebotNextPick = 0
     end
 
     -- 3) No lock and no valid cached target: pick the best target anywhere
-    -- around the player (360 degrees). The all-player picker is throttled to
-    -- ~11 Hz so it stays off the per-frame path.
+    -- around the player (360 degrees). Runs at ~28 Hz while searching and is
+    -- forced immediately after a target is lost so a short Quick Peek
+    -- exposure around a corner is not missed by a long picker throttle.
     if not part and now >= (Combat.RagebotNextPick or 0) then
-        Combat.RagebotNextPick = now + 0.09
+        Combat.RagebotNextPick = now + 0.035
         local pickedPart, pickedChar, pickedPoint = Combat.pickRagebotTarget(now, true)
         if pickedPart and pickedChar then
             part, char, point = pickedPart, pickedChar, pickedPoint
-            Combat.RagebotCheckAt = now + 0.045
+            Combat.RagebotCheckAt = now + 0.025
+            Combat.RagebotRescanAt = now + 0.25
         end
     end
 
@@ -10653,10 +10849,19 @@ function Combat.updateRagebot(now)
         Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = nil, nil, nil
         return
     end
-    Combat.RagebotPart, Combat.RagebotChar = part, char
-    if point then
-        Combat.RagebotPoint = point
+    if not point then
+        point = st.ragebotVisiblePoint(part, now, char, true)
+        if not point then
+            local visPart, visPoint = st.ragebotTargetPart(char, now, true)
+            if visPart and visPoint then
+                part, point = visPart, visPoint
+            end
+        end
+        if not point then
+            return
+        end
     end
+    Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = part, char, point
 
     -- 4) Fire gate: cooldown, pulse, focus, gun/ammo/reload, then either
     -- silent aim (packet redirects the shot) or camera alignment within 1.5°.
@@ -10682,12 +10887,19 @@ function Combat.updateRagebot(now)
     end
 
     -- Only recompute the corrected aim point (and visibility if enabled) on a
-    -- frame where the ragebot can actually click.
-    point = Combat.aimPoint(part, now, char, true)
-    Combat.RagebotPoint = point
-    if Combat.VisibleCheck and not isVisible(part, char, point) then
+    -- frame where the ragebot can actually click; use an exposed body part if
+    -- the head is behind cover around a corner.
+    point = st.ragebotVisiblePoint(part, now, char, true)
+    if not point then
+        local visPart, visPoint = st.ragebotTargetPart(char, now, true)
+        if visPart and visPoint then
+            part, point = visPart, visPoint
+        end
+    end
+    if not point then
         return
     end
+    Combat.RagebotPart, Combat.RagebotChar, Combat.RagebotPoint = part, char, point
 
     if not Combat.SilentAim then
         local delta = point - Camera.CFrame.Position
@@ -10702,8 +10914,8 @@ function Combat.updateRagebot(now)
 
     if Combat.fireRagebotClick() then
         local delay = math.clamp(tonumber(Combat.RagebotDelay) or 80, 0, 1000) / 1000
-        -- A pulse is 40 ms; never queue presses faster than the release.
-        CONFIG.nextRagebotFire = now + math.max(delay, 0.04)
+        -- A pulse is 25 ms; never queue presses faster than the release.
+        CONFIG.nextRagebotFire = now + math.max(delay, 0.025)
     end
 end
 
@@ -12077,19 +12289,18 @@ function Bullet.Silent.validTarget(char)
         return false
     end
 
-    -- Backtrack / extrapolation / resolver corrected point, so silent-aim
-    -- validation matches the same corrected positions used for picking.
-    local scorePos = Combat.aimPoint(part, nil, char, false)
-
     -- Ragebot targets are 360-degree: no screen/FOV cone check for them, just
-    -- eligibility (checked above via espTarget) and visible check below.
+    -- eligibility (checked above via espTarget) and a visible exposed part.
     if Bullet.Silent.fromRage then
-        if Combat.VisibleCheck and not isVisible(part, char, scorePos) then
+        if Combat.VisibleCheck and not Combat.ragebotTargetPart(char, os.clock(), true) then
             return false
         end
         return true
     end
 
+    -- Backtrack / extrapolation / resolver corrected point, so silent-aim
+    -- validation matches the same corrected positions used for picking.
+    local scorePos = Combat.aimPoint(part, nil, char, false)
     local score = targetScore(
         part,
         selectionCenter(),
@@ -12102,7 +12313,7 @@ function Bullet.Silent.validTarget(char)
         return false
     end
 
-    if Combat.VisibleCheck and not isVisible(part, char, scorePos) then
+    if Combat.VisibleCheck and not Combat.shotVisible(part, char, scorePos) then
         return false
     end
 
@@ -12122,7 +12333,8 @@ function Bullet.Silent.cameraHits(char)
         Camera.CFrame.Position,
         Camera.CFrame.LookVector,
         2000,
-        { LocalPlayer.Character, Camera }
+        { LocalPlayer.Character, Camera },
+        true
     )
     return result ~= nil and result.Instance ~= nil and result.Instance:IsDescendantOf(char)
 end
@@ -12212,7 +12424,13 @@ function Bullet.Silent.update(force)
         Bullet.Silent.fromLock = fromLock
         Bullet.Silent.fromRage = fromRage
         Bullet.Silent.Char = char
-        Bullet.Silent.Target = Bullet.Silent.pickPart(char, Combat.SilentBodyPart) or part
+        if fromRage and part and part:IsA("BasePart") and part.Parent == char then
+            -- Ragebot picked this exposed part (head normally, or torso/arm
+            -- when the head is behind cover around a corner). Send that part.
+            Bullet.Silent.Target = part
+        else
+            Bullet.Silent.Target = Bullet.Silent.pickPart(char, Combat.SilentBodyPart) or part
+        end
     else
         Bullet.Silent.Char, Bullet.Silent.Target = nil, nil
         Bullet.Silent.fromLock = false
@@ -13719,7 +13937,13 @@ function Bullet.Packet.watch()
         local chance = math.clamp(Combat.SilentHitChance or 100, 0, 100)
         if chance > 0 and Bullet.Silent.validTarget(silentChar) then
             if chance >= 100 or math.random() * 100 <= chance then
-                local hitPart = Bullet.Silent.pickPart(silentChar, Combat.SilentBodyPart)
+                local hitPart = nil
+                local ragePart = Bullet.Silent.fromRage and Bullet.Silent.Target or nil
+                if ragePart and ragePart:IsA("BasePart") and ragePart.Parent == silentChar then
+                    hitPart = ragePart
+                else
+                    hitPart = Bullet.Silent.pickPart(silentChar, Combat.SilentBodyPart)
+                end
                 if hitPart then
                     -- Do not double-hit a target the real shot already lands
                     -- on: only redirect when the camera line misses the target
