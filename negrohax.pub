@@ -471,8 +471,9 @@ function Library:Window(opts)
     self.TitleLabel.TextSize, self.TitleLabel.TextXAlignment = Library.FontSize, Enum.TextXAlignment.Center
     self.TitleLabel.RichText = true
     local titleName = tostring(opts.Name or "Town")
+    local titleBrand = tostring(opts.Brand or "Ethereal")
     accent(self.TitleLabel, "Text", function(color)
-        return 'Ethereal | <font color="#' .. color:ToHex() .. '">' .. titleName .. '</font>'
+        return titleBrand .. ' | <font color="#' .. color:ToHex() .. '">' .. titleName .. '</font>'
     end)
     local dragStart, windowStart
     local detector = create("UIDragDetector", {ResponseStyle = Enum.UIDragDetectorResponseStyle.CustomOffset}, self.Title)
@@ -517,14 +518,24 @@ function Library:Window(opts)
     self.Overlay = frame(self.Gui, "Overlay")
     self.Overlay.ZIndex = 50
     Library:Connect(UIS.InputBegan, function(input, processed)
-        local keyboard = input.UserInputType == Enum.UserInputType.Keyboard
+        local ui = input.UserInputType
+        local keyboard = ui == Enum.UserInputType.Keyboard
+        local uiName = typeof(ui) == "EnumItem" and tostring(ui.Name or "") or ""
+        -- Accept every mouse button (left/right/middle plus side buttons 4/5
+        -- or any custom Mouse* input an executor exposes), not just MB1/MB2.
+        local mouseButton = uiName:match("^Mouse") ~= nil
+            and ui ~= Enum.UserInputType.MouseMovement
+            and ui ~= Enum.UserInputType.Touch
+            and ui ~= Enum.UserInputType.Focus
         if self._picking then
             if input.UserInputType == Enum.UserInputType.MouseMovement then return end
-            if keyboard or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.MouseButton2 then
+            if keyboard or mouseButton then
                 local target = self._picking
                 self._picking = nil
                 target.Picking = false
-                target:Set(input.KeyCode == Enum.KeyCode.Escape and "None" or (keyboard and input.KeyCode or input.UserInputType))
+                local picked = keyboard and input.KeyCode or input.UserInputType
+                if input.KeyCode == Enum.KeyCode.Escape then picked = "None" end
+                target:Set(picked)
             end
             return
         end
@@ -1234,6 +1245,9 @@ function Section._attachKey(self, opts)
         self.Key, self.Mode = parseKey(key), mode
         local name = typeof(self.Key) == "EnumItem" and self.Key.Name or "None"
         name = name:gsub("MouseButton", "MB")
+        name = name:gsub("^MouseSideButton", "MB")
+        name = name:gsub("^MouseBackButton$", "MB4")
+        name = name:gsub("^MouseNoButton$", "MB5")
         object.Text = "[" .. name .. "]"
         object.Size = UDim2.fromOffset(measure(object.Text, Library.BoldFont) + 10, 18)
         objectStroke.Color = self.Picking and Library.Theme.Accent or Library.Theme.Outline
@@ -2827,7 +2841,8 @@ end
 -- ============================================================================
 
 local Window = Library:Window({
-    Name = "negrohax",
+    Name = "Negrohax",
+    Brand = "NeverLarp",
     Size = UDim2.fromOffset(700, 730),
 })
 
@@ -3168,6 +3183,24 @@ local Combat = {
     TeamCheck = true,
     VisibleCheck = true,
     TargetPart = "Head",
+    -- Multipoint: sample center + 8 corners of the hitbox (at MultipointSpread
+    -- % of its size) and aim at the sample closest to the crosshair.
+    Multipoint = false,
+    MultipointSpread = 35,
+    -- Force thirdperson camera (classic, locked zoom distance, body visible).
+    ForceThirdPerson = false,
+    ForceThirdPersonHeld = false,
+    ForceThirdPersonKeyDown = false,
+    ForceThirdPersonDistance = 8.5,
+    thirdPersonState = nil,
+    -- Neverlose-style anti aim: head/neck hitbox spoof (rotation + offset).
+    AntiAim = false,
+    AntiAimMode = "Neverlose",
+    AntiAimPitch = "Down",
+    AntiAimJitter = 45,
+    AntiAimSpinSpeed = 240,
+    AntiAimAngle = 90,
+    antiAimState = nil,
     TargetMode = "Camera",
     SnapLine = true,
     DynamicFOV = true,
@@ -3355,9 +3388,36 @@ local Combat = {
     BhopNormal = false,
     BhopNormalHeld = false,
     BhopNormalKeyDown = false,
-    -- Misc movement: head surf key state (keybind toggle/hold/always).
-    HeadSurfHeld = false,
-    HeadSurfKeyDown = false,
+    -- Misc movement: quick peek helper (strafe out and return to anchor).
+    QuickPeek = false,
+    QuickPeekHeld = false,
+    QuickPeekKeyDown = false,
+    QuickPeekDistance = 5.5,
+    QuickPeekSpeed = 34,
+    QuickPeekSide = "Auto",
+    quickPeekState = nil,
+    quickPeekParams = nil,
+    -- Misc movement: air strafing + strafe assist.
+    AirStrafe = false,
+    AirStrafeAccel = 45,
+    AirStrafeMax = 130,
+    StrafeAssist = false,
+    StrafeAssistGain = 28,
+    StrafeAssistMax = 160,
+    airStrafeAt = 0,
+    airStrafeParams = nil,
+    -- Misc movement: edge jump, jump bug, slow walk, fast ladders.
+    EdgeJump = false,
+    edgeJumpAt = 0,
+    edgeJumpParams = nil,
+    JumpBug = false,
+    jumpBugState = nil,
+    SlowWalk = false,
+    SlowWalkHeld = false,
+    SlowWalkKeyDown = false,
+    SlowWalkPercent = 50,
+    FastLadder = false,
+    FastLadderSpeed = 36,
     -- Misc: Self Backtrack (saved-position snap back). First key press saves
     -- the character's CFrame; key release (or second press in Toggle mode)
     -- snaps the character back to that saved spot.
@@ -3371,6 +3431,17 @@ local Combat = {
     SelfBacktrackLagUntil = 0,
     SelfBacktrackArmed = true,
     SelfBacktrackCooldownUntil = 0,
+    -- Manual Fake Lag: periodic outgoing packet throttling with a short flush
+    -- window. Shares the outgoing throttle with Self Backtrack so both stack.
+    FakeLag = false,
+    FakeLagDelay = 300,
+    FakeLagFlush = 80,
+    FakeLagLagging = false,
+    FakeLagUntil = 0,
+    FakeLagFlushUntil = 0,
+    FakeLagAnchor = nil,
+    FakeLagAnchorChar = nil,
+    LagThrottled = false,
 }
 
 local Visuals = {
@@ -3422,9 +3493,11 @@ local Visuals = {
     BacktrackChams = false,
     ExtrapChams = false,
     SelfBacktrackChams = true,
+    FakeLagChams = true,
     BacktrackChamColor = Color3.fromRGB(255, 170, 60),
     ExtrapChamColor = Color3.fromRGB(90, 220, 255),
     SelfBacktrackChamColor = Color3.fromRGB(170, 120, 255),
+    FakeLagChamColor = Color3.fromRGB(120, 255, 170),
     GhostStyle = "Glow",
     GhostMaterial = "SmoothPlastic",
     GhostDepth = "Always On Top",
@@ -3526,10 +3599,6 @@ local Visuals = {
     -- `hitbox size` studs (original sizes restored when off/unloaded).
     HitboxExpander = false,
     HitboxSize = 2.5,
-    -- Misc: Head Surf. Automated overhead glide along ceilings, ramp
-    -- undersides and angled overhangs; velocity is projected onto the surface
-    -- and pressed into it on the physics step so momentum is kept.
-    HeadSurf = false,
 }
 
 -- Ethereal's weapon picture table (weapon name -> rbxassetid), used by the
@@ -5440,6 +5509,33 @@ function Combat.cornerPeekReady()
     return true
 end
 
+-- Shared outgoing fake-lag throttle. Fake Lag and Self Backtrack both route
+-- through this so neither can clobber the other's bandwidth restore: outgoing
+-- traffic stays throttled while either source is lagging and is only released
+-- once both have ended (stacking them keeps the combined lag alive).
+function Combat.applyLagThrottle()
+    local wanted = (Combat.FakeLagLagging == true) or (Combat.SelfBacktrackLagging == true)
+    if Combat.LagThrottled == wanted then
+        return true
+    end
+    local ok = pcall(function()
+        game:GetService("NetworkClient"):SetOutgoingKBPSLimit(wanted and 1 or 0)
+    end)
+    if ok then
+        Combat.LagThrottled = wanted
+    end
+    return ok
+end
+
+function Combat.resetFakeLag()
+    Combat.FakeLagLagging = false
+    Combat.FakeLagUntil = 0
+    Combat.FakeLagFlushUntil = 0
+    Combat.FakeLagAnchor = nil
+    Combat.FakeLagAnchorChar = nil
+    Combat.applyLagThrottle()
+end
+
 -- Same eligibility rules the ESP uses: alive character, root part, team filter
 -- and ESP range. If the ESP would not draw them, they are not a valid target.
 local function espTarget(plr)
@@ -5527,6 +5623,9 @@ local function getBestTarget(anywhere, fovRadius)
             if Combat.resolverPosition then
                 local resolved = Combat.resolverPosition(part, nil, char)
                 if resolved then scorePos = resolved end
+            end
+            if Combat.Multipoint and Combat.multipointPoint then
+                scorePos = Combat.multipointPoint(part, scorePos or part.Position, char)
             end
             local score = targetScore(part, center, radius, byDistance, origin, scorePos)
 
@@ -7895,24 +7994,53 @@ local function pollBind(flagName, heldKey, edgeKey, toggleOverride)
         return
     end
 
-    local down = false
-    if typeof and typeof(keyValue) == "EnumItem" then
-        if keyValue.EnumType == Enum.KeyCode then
-            down = UserInputService:IsKeyDown(keyValue)
-        elseif keyValue.EnumType == Enum.UserInputType then
-            down = UserInputService:IsMouseButtonPressed(keyValue)
-        end
-    else
-        local key = tostring(keyValue)
+    local resolved = keyValue
+    if typeof and typeof(resolved) ~= "EnumItem" then
+        local key = tostring(resolved)
         local keyName = key:match("KeyCode%.([%w_]+)")
+        local mouseName = key:match("UserInputType%.([%w_]+)")
         if keyName then
             local ok, code = pcall(function() return Enum.KeyCode[keyName] end)
-            down = ok and code ~= nil and UserInputService:IsKeyDown(code)
+            resolved = ok and code or nil
+        elseif mouseName then
+            local ok, kind = pcall(function() return Enum.UserInputType[mouseName] end)
+            resolved = ok and kind or nil
         else
-            local mouseName = key:match("UserInputType%.([%w_]+)")
-            if mouseName then
-                local ok, kind = pcall(function() return Enum.UserInputType[mouseName] end)
-                down = ok and kind ~= nil and UserInputService:IsMouseButtonPressed(kind)
+            local ok, code = pcall(function() return Enum.KeyCode[key] end)
+            resolved = ok and code or nil
+        end
+    end
+
+    local down = false
+    if typeof and typeof(resolved) == "EnumItem" then
+        if resolved.EnumType == Enum.KeyCode then
+            down = UserInputService:IsKeyDown(resolved)
+        elseif resolved.EnumType == Enum.UserInputType then
+            down = UserInputService:IsMouseButtonPressed(resolved)
+        end
+        -- Side mouse buttons (MB4/MB5) may be delivered through input lists
+        -- without IsMouseButtonPressed/IsKeyDown reporting them. Fall back to
+        -- scanning the held keys and mouse buttons for a matching input.
+        if not down then
+            local ok, list = pcall(function() return UserInputService:GetKeysPressed() end)
+            if ok and type(list) == "table" then
+                for _, item in ipairs(list) do
+                    if item.KeyCode == resolved or item.UserInputType == resolved then
+                        down = true
+                        break
+                    end
+                end
+            end
+        end
+        if not down then
+            local ok, list = pcall(function() return UserInputService:GetMouseButtonsPressed() end)
+            if ok and type(list) == "table" then
+                for _, item in ipairs(list) do
+                    if item.KeyCode == resolved or item.UserInputType == resolved then
+                        down = true
+                        break
+                    end
+                end
             end
         end
     end
@@ -8403,47 +8531,29 @@ function Combat.updateBhopNormal()
     end)
 end
 
--- Automated head surf: while airborne near an overhead surface (ceiling,
--- underside of a ramp, angled overhang) the physics step projects the
--- player's momentum onto the surface plane and adds a small press toward the
--- surface. The head stays glued to the overhead geometry, WASD/momentum steers
--- along it, and the speed is kept steady instead of dying on ceiling contact.
--- No parts are spawned and the character's joints/state are not modified.
-function Combat.resetHeadSurf()
-    Combat.headSurfState = nil
-    if Workspace then
-        for _, part in ipairs(Workspace:GetChildren()) do
-            if part.Name == "TownHeadSurf" then
-                pcall(function()
-                    part:Destroy()
-                end)
-            end
-        end
-    end
+-- Quick peek helper: while enabled and the peek key is held/active, strafe
+-- out sideways from the saved anchor up to the configured distance; when the
+-- key releases it strafes back to the anchor. Side is Auto (A/D at start or
+-- the more open side), Left or Right.
+function Combat.resetQuickPeek()
+    Combat.quickPeekState = nil
 end
 
-function Combat.updateHeadSurf()
-    if Visuals.HeadSurf ~= true and Combat.HeadSurfHeld ~= true then
-        Combat.headSurfState = nil
-        return
-    end
-
+function Combat.updateQuickPeek()
+    local state = Combat.quickPeekState
+    local enabled = Combat.QuickPeek == true
+    local held = Combat.QuickPeekHeld == true
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
-    local head = char and char:FindFirstChild("Head")
-    if not (char and hum and root and head) then
-        Combat.headSurfState = nil
+    if not (char and hum and root) or hum.Health <= 0 or hum.Sit then
+        Combat.quickPeekState = nil
         return
     end
-    if hum.Health <= 0 or hum.Sit then
-        Combat.headSurfState = nil
-        return
+    if state and (state.char ~= char or state.hum ~= hum or state.root ~= root) then
+        Combat.quickPeekState = nil
+        state = nil
     end
-    if UserInputService:GetFocusedTextBox() then
-        return
-    end
-
     local okState, stateType = pcall(function()
         return hum:GetState()
     end)
@@ -8453,133 +8563,842 @@ function Combat.updateHeadSurf()
         or stateType == Enum.HumanoidStateType.Swimming
         or stateType == Enum.HumanoidStateType.PlatformStanding
         or stateType == Enum.HumanoidStateType.Physics) then
-        Combat.headSurfState = nil
+        Combat.quickPeekState = nil
         return
     end
 
+    local wantOut = enabled and held
+    if wantOut then
+        if not state then
+            if UserInputService:GetFocusedTextBox() then
+                return
+            end
+            local cam = Camera or Workspace.CurrentCamera
+            local look = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+            local flat = Vector3.new(look.X, 0, look.Z)
+            if flat.Magnitude < 0.01 then
+                flat = Vector3.new(0, 0, -1)
+            end
+            flat = flat.Unit
+            local right = Vector3.new(-flat.Z, 0, flat.X)
+            local params = Combat.quickPeekParams
+            if not params then
+                params = RaycastParams.new()
+                params.FilterType = Enum.RaycastFilterType.Exclude
+                params.IgnoreWater = true
+                params.RespectCanCollide = true
+                Combat.quickPeekParams = params
+            end
+            params.FilterDescendantsInstances = { char }
+            local dist = math.clamp(tonumber(Combat.QuickPeekDistance) or 5.5, 1, 14)
+            local sideSetting = Combat.QuickPeekSide or "Auto"
+            local sign = 1
+            if sideSetting == "Left" then
+                sign = -1
+            elseif sideSetting == "Right" then
+                sign = 1
+            else
+                local aKey = UserInputService:IsKeyDown(Enum.KeyCode.A)
+                    or UserInputService:IsKeyDown(Enum.KeyCode.Left)
+                local dKey = UserInputService:IsKeyDown(Enum.KeyCode.D)
+                    or UserInputService:IsKeyDown(Enum.KeyCode.Right)
+                if aKey and not dKey then
+                    sign = -1
+                elseif dKey and not aKey then
+                    sign = 1
+                else
+                    local origin = root.Position + Vector3.new(0, 1, 0)
+                    local rHit = Workspace:Raycast(origin, right * dist, params)
+                    local lHit = Workspace:Raycast(origin, -right * dist, params)
+                    local rd = rHit and rHit.Distance or dist
+                    local ld = lHit and lHit.Distance or dist
+                    if ld > rd + 0.75 then
+                        sign = -1
+                    elseif rd > ld + 0.75 then
+                        sign = 1
+                    else
+                        sign = 1
+                    end
+                end
+            end
+            state = {
+                char = char,
+                hum = hum,
+                root = root,
+                anchor = root.Position,
+                side = right * sign,
+                startedAt = os.clock(),
+                lastAt = os.clock(),
+            }
+            Combat.quickPeekState = state
+        end
+
+        local dist = math.clamp(tonumber(Combat.QuickPeekDistance) or 5.5, 1, 14)
+        local speed = math.clamp(tonumber(Combat.QuickPeekSpeed) or 34, 4, 120)
+        local target = Vector3.new(
+            state.anchor.X + state.side.X * dist,
+            root.Position.Y,
+            state.anchor.Z + state.side.Z * dist
+        )
+        local delta = target - root.Position
+        local flatDelta = Vector3.new(delta.X, 0, delta.Z)
+        local remaining = flatDelta.Magnitude
+        local vel = root.AssemblyLinearVelocity
+        if remaining <= 0.25 then
+            pcall(function()
+                root.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+            end)
+        else
+            local dir = flatDelta / remaining
+            pcall(function()
+                root.AssemblyLinearVelocity = Vector3.new(dir.X * speed, vel.Y, dir.Z * speed)
+            end)
+        end
+        return
+    end
+
+    if not state then
+        return
+    end
+    local now = os.clock()
+    local dt = math.clamp(now - (state.lastAt or now), 1 / 240, 1 / 30)
+    state.lastAt = now
+    local rootPos = root.Position
+    local delta = Vector3.new(state.anchor.X - rootPos.X, 0, state.anchor.Z - rootPos.Z)
+    local remaining = delta.Magnitude
     local vel = root.AssemblyLinearVelocity
-    local flatVel = Vector3.new(vel.X, 0, vel.Z)
-    local flatSpeed = flatVel.Magnitude
+    if remaining <= 0.35 or now - (state.startedAt or now) > 4 then
+        Combat.quickPeekState = nil
+        pcall(function()
+            root.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+        end)
+        return
+    end
+    local dir = delta / remaining
+    local speed = math.clamp(tonumber(Combat.QuickPeekSpeed) or 34, 4, 120) * 1.25
+    local moveSpeed = math.min(speed, remaining / dt)
+    pcall(function()
+        root.AssemblyLinearVelocity = Vector3.new(dir.X * moveSpeed, vel.Y, dir.Z * moveSpeed)
+    end)
+end
+
+-- Air strafe + strafe assist. Air strafe steers/accelerates horizontal
+-- velocity toward the held move direction in the air (never above the
+-- existing speed or air strafe max); strafe assist adds speed while A/D is
+-- held and steers that strafe. Three short raycasts ahead (center/left/right)
+-- project velocity along wall normals so air strafing slides along cover
+-- instead of grinding into it.
+function Combat.updateAirStrafe()
+    local airOn = Combat.AirStrafe == true
+    local assistOn = Combat.StrafeAssist == true
+    if not (airOn or assistOn) then
+        return
+    end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+    if not (char and hum and root) or hum.Health <= 0 or hum.Sit then
+        return
+    end
+    local okState, stateType = pcall(function()
+        return hum:GetState()
+    end)
+    if okState and (stateType == Enum.HumanoidStateType.Seated
+        or stateType == Enum.HumanoidStateType.Dead
+        or stateType == Enum.HumanoidStateType.Climbing
+        or stateType == Enum.HumanoidStateType.Swimming
+        or stateType == Enum.HumanoidStateType.PlatformStanding
+        or stateType == Enum.HumanoidStateType.Physics) then
+        return
+    end
+    local airborne = (okState and (stateType == Enum.HumanoidStateType.Jumping
+        or stateType == Enum.HumanoidStateType.Freefall))
+        or hum.FloorMaterial == Enum.Material.Air
+    if not airborne then
+        return
+    end
     local move = hum.MoveDirection
     local flatMove = Vector3.new(move.X, 0, move.Z)
-    local moving = flatMove.Magnitude > 0.05
-
-    local state = Combat.headSurfState
-    if state and (state.char ~= char or state.hum ~= hum or state.root ~= root) then
-        state = nil
-        Combat.headSurfState = nil
+    if flatMove.Magnitude < 0.05 then
+        return
     end
-    local wasActive = state ~= nil
+    local dir = flatMove.Unit
+    local vel = root.AssemblyLinearVelocity
+    local hvel = Vector3.new(vel.X, 0, vel.Z)
+    local speed = hvel.Magnitude
+    local now = os.clock()
+    local dt = math.clamp(now - (Combat.airStrafeAt or now), 1 / 240, 0.05)
+    Combat.airStrafeAt = now
+    local base = tonumber(hum.WalkSpeed) or 16
+    local target = hvel
+    local changed = false
 
-    local params = Combat.headSurfParams
+    if airOn then
+        local accel = math.clamp(tonumber(Combat.AirStrafeAccel) or 45, 0, 300)
+        local maxSpeed = math.clamp(tonumber(Combat.AirStrafeMax) or 130, 1, 500)
+        local limit = math.max(maxSpeed, speed)
+        if accel > 0 then
+            target = hvel + dir * (accel * dt)
+            local mag = target.Magnitude
+            if mag > limit and mag > 0.001 then
+                target = target.Unit * limit
+            end
+            changed = true
+        end
+    end
+
+    if assistOn then
+        local cam = Camera or Workspace.CurrentCamera
+        local look = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+        local flatLook = Vector3.new(look.X, 0, look.Z)
+        if flatLook.Magnitude < 0.01 then
+            flatLook = Vector3.new(0, 0, -1)
+        end
+        flatLook = flatLook.Unit
+        local right = Vector3.new(-flatLook.Z, 0, flatLook.X)
+        local strafing = math.abs(dir:Dot(right)) > 0.35
+        if strafing then
+            local gain = math.clamp(tonumber(Combat.StrafeAssistGain) or 28, 0, 200)
+            local maxSpeed = math.clamp(tonumber(Combat.StrafeAssistMax) or 160, 1, 500)
+            local limit = math.max(maxSpeed, speed)
+            local cur = target.Magnitude
+            local newSpeed = math.min(limit, math.max(cur, base) + gain * dt)
+            local blended
+            if cur > 0.01 then
+                blended = target.Unit:Lerp(dir, math.clamp(dt * 12, 0, 1))
+            else
+                blended = dir
+            end
+            if blended.Magnitude < 0.01 then
+                blended = dir
+            end
+            target = blended.Unit * math.min(limit, math.max(newSpeed, cur))
+            changed = true
+        end
+    end
+
+    if not changed then
+        return
+    end
+
+    local params = Combat.airStrafeParams
     if not params then
         params = RaycastParams.new()
         params.FilterType = Enum.RaycastFilterType.Exclude
         params.IgnoreWater = true
         params.RespectCanCollide = true
-        Combat.headSurfParams = params
+        Combat.airStrafeParams = params
     end
     params.FilterDescendantsInstances = { char }
-
-    local reach = wasActive and 4.5 or 2.5
-    local maxDistance = head.Size.Y * 0.5 + reach
-    local hit = Workspace:Raycast(head.Position, Vector3.new(0, maxDistance, 0), params)
-    local normal = hit and hit.Normal or nil
-    local ceiling = normal ~= nil and normal.Y <= -0.15
-
-    if not ceiling and wasActive and state.dir then
-        local probeOrigin = head.Position + Vector3.new(state.dir.X, 0, state.dir.Z) * 1.5
-        local probe = Workspace:Raycast(probeOrigin, Vector3.new(0, maxDistance + 1.5, 0), params)
-        if probe and probe.Normal and probe.Normal.Y <= -0.15 then
-            ceiling = true
-            normal = probe.Normal
-        end
-    end
-
-    if not ceiling then
-        if wasActive then
-            local n = state.normal
-            if n then
-                local released = vel - n * vel:Dot(n)
-                if released.Magnitude < 400 then
-                    pcall(function()
-                        root.AssemblyLinearVelocity = released
-                    end)
+    local checkDir = target.Magnitude > 0.1 and target.Unit or dir
+    local maxLook = math.max(speed, target.Magnitude)
+    local lookahead = 2.0 + math.min(maxLook * 0.035, 2.5)
+    local origin = root.Position + Vector3.new(0, 0.4, 0)
+    local right = Vector3.new(-checkDir.Z, 0, checkDir.X)
+    for _, offset in ipairs({ Vector3.zero, right * 0.7, -right * 0.7 }) do
+        local hit = Workspace:Raycast(origin + offset, checkDir * lookahead, params)
+        if hit and hit.Normal then
+            local n = Vector3.new(hit.Normal.X, 0, hit.Normal.Z)
+            if n.Magnitude > 0.05 then
+                n = n.Unit
+                local into = target:Dot(n)
+                if into < 0 then
+                    target = target - n * into
                 end
             end
         end
-        Combat.headSurfState = nil
+    end
+    pcall(function()
+        root.AssemblyLinearVelocity = Vector3.new(target.X, vel.Y, target.Z)
+    end)
+end
+
+-- Slow walk: hold the slow-walk key (or enable the toggle for always-on)
+-- to limit grounded movement to a percentage of current WalkSpeed.
+function Combat.updateSlowWalk()
+    if Combat.SlowWalk ~= true and Combat.SlowWalkHeld ~= true then
         return
     end
-
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+    if not (char and hum and root) or hum.Health <= 0 or hum.Sit then
+        return
+    end
+    local okState, stateType = pcall(function()
+        return hum:GetState()
+    end)
+    if okState and (stateType == Enum.HumanoidStateType.Seated
+        or stateType == Enum.HumanoidStateType.Dead
+        or stateType == Enum.HumanoidStateType.Climbing
+        or stateType == Enum.HumanoidStateType.Swimming
+        or stateType == Enum.HumanoidStateType.PlatformStanding
+        or stateType == Enum.HumanoidStateType.Physics) then
+        return
+    end
     local airborne = (okState and (stateType == Enum.HumanoidStateType.Jumping
         or stateType == Enum.HumanoidStateType.Freefall))
         or hum.FloorMaterial == Enum.Material.Air
-    if not airborne and not wasActive then
-        Combat.headSurfState = nil
+    if airborne then
         return
     end
-
-    -- Movement input keeps you glued/steers along the surface; releasing all
-    -- movement keys drops off cleanly with your tangent momentum restored.
-    if not moving then
-        if state then
-            local n = state.normal
-            if n then
-                local currentVel = root.AssemblyLinearVelocity
-                local released = currentVel - n * currentVel:Dot(n)
-                if released.Magnitude < 400 then
-                    pcall(function()
-                        root.AssemblyLinearVelocity = released
-                    end)
-                end
-            end
-            Combat.headSurfState = nil
-        end
+    local move = hum.MoveDirection
+    local flat = Vector3.new(move.X, 0, move.Z)
+    if flat.Magnitude < 0.05 then
         return
     end
-    local dir = flatMove.Unit
-
-    local tangent = dir - normal * dir:Dot(normal)
-    if tangent.Magnitude < 0.05 then
-        Combat.headSurfState = nil
+    local base = tonumber(hum.WalkSpeed) or 16
+    if base <= 0.1 then
         return
     end
-    tangent = tangent.Unit
+    local pct = math.clamp(tonumber(Combat.SlowWalkPercent) or 50, 5, 100) / 100
+    local dir = flat.Unit
+    local vel = root.AssemblyLinearVelocity
+    local speed = base * pct
+    pcall(function()
+        root.AssemblyLinearVelocity = Vector3.new(dir.X * speed, vel.Y, dir.Z * speed)
+    end)
+end
 
-    local baseSpeed = tonumber(hum.WalkSpeed) or 0
-    if baseSpeed < 1 then
-        baseSpeed = 16
+-- Edge jump: while moving on the ground toward a ledge with no floor ahead,
+-- trigger the normal Humanoid jump right at the edge.
+function Combat.updateEdgeJump()
+    if Combat.EdgeJump ~= true then
+        return
+    end
+    local now = os.clock()
+    if now - (Combat.edgeJumpAt or 0) < 0.22 then
+        return
+    end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+    if not (char and hum and root) or hum.Health <= 0 or hum.Sit then
+        return
+    end
+    local okState, stateType = pcall(function()
+        return hum:GetState()
+    end)
+    if okState and (stateType == Enum.HumanoidStateType.Seated
+        or stateType == Enum.HumanoidStateType.Dead
+        or stateType == Enum.HumanoidStateType.Climbing
+        or stateType == Enum.HumanoidStateType.Swimming
+        or stateType == Enum.HumanoidStateType.PlatformStanding
+        or stateType == Enum.HumanoidStateType.Physics
+        or stateType == Enum.HumanoidStateType.Jumping
+        or stateType == Enum.HumanoidStateType.Freefall) then
+        return
+    end
+    if hum.FloorMaterial == Enum.Material.Air then
+        return
+    end
+    local move = hum.MoveDirection
+    local flat = Vector3.new(move.X, 0, move.Z)
+    if flat.Magnitude < 0.05 then
+        return
+    end
+    local dir = flat.Unit
+    local params = Combat.edgeJumpParams
+    if not params then
+        params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.IgnoreWater = true
+        params.RespectCanCollide = true
+        Combat.edgeJumpParams = params
+    end
+    params.FilterDescendantsInstances = { char }
+    local pos = root.Position
+    local wall = Workspace:Raycast(pos + Vector3.new(0, 0.6, 0), dir * 1.25, params)
+    if wall then
+        return
+    end
+    local groundHere = Workspace:Raycast(pos + Vector3.new(0, 0.2, 0), Vector3.new(0, -5.2, 0), params)
+    if not groundHere then
+        return
+    end
+    local aheadOrigin = pos + dir * 0.9 + Vector3.new(0, 0.6, 0)
+    local groundAhead = Workspace:Raycast(aheadOrigin, Vector3.new(0, -5.6, 0), params)
+    if groundAhead then
+        return
+    end
+    Combat.edgeJumpAt = now
+    pcall(function()
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+    end)
+end
+
+-- Jump bug: after a real fall, trigger a jump on the landing frame while
+-- restoring the air horizontal speed, skipping the landing slow-down.
+function Combat.updateJumpBug()
+    if Combat.JumpBug ~= true then
+        Combat.jumpBugState = nil
+        return
+    end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+    if not (char and hum and root) or hum.Health <= 0 or hum.Sit then
+        Combat.jumpBugState = nil
+        return
+    end
+    local state = Combat.jumpBugState
+    if state and (state.char ~= char or state.hum ~= hum or state.root ~= root) then
+        state = nil
+        Combat.jumpBugState = nil
     end
     if not state then
         state = {
             char = char,
             hum = hum,
             root = root,
-            speed = math.max(flatSpeed, baseSpeed, 1),
-            dir = Vector3.new(dir.X, 0, dir.Z),
-            normal = normal,
-            tangent = tangent,
+            airborne = false,
+            started = 0,
+            airSpeed = 0,
+            minVy = 0,
+            lastJumpAt = 0,
         }
-        Combat.headSurfState = state
-    else
-        state.dir = Vector3.new(dir.X, 0, dir.Z)
-        if state.dir.Magnitude < 0.05 then
-            state.dir = Vector3.new(tangent.X, 0, tangent.Z)
-        end
-        if state.dir.Magnitude > 0.05 then
-            state.dir = state.dir.Unit
-        end
-        state.normal = normal
-        state.tangent = tangent
-        state.speed = math.max(state.speed or 0, flatSpeed, baseSpeed)
+        Combat.jumpBugState = state
     end
-
-    state.speed = math.clamp(state.speed or 1, 1, 300)
-    local press = 12
-    local targetVel = tangent * state.speed - normal * press
+    local okState, stateType = pcall(function()
+        return hum:GetState()
+    end)
+    local airborne = (okState and (stateType == Enum.HumanoidStateType.Jumping
+        or stateType == Enum.HumanoidStateType.Freefall))
+        or hum.FloorMaterial == Enum.Material.Air
+    local vel = root.AssemblyLinearVelocity
+    local hvel = Vector3.new(vel.X, 0, vel.Z)
+    local now = os.clock()
+    if airborne then
+        if not state.airborne then
+            state.airborne = true
+            state.started = now
+            state.airSpeed = hvel.Magnitude
+            state.minVy = vel.Y
+        end
+        local hs = hvel.Magnitude
+        if hs > state.airSpeed then
+            state.airSpeed = hs
+        end
+        if vel.Y < state.minVy then
+            state.minVy = vel.Y
+        end
+        return
+    end
+    if not state.airborne then
+        return
+    end
+    state.airborne = false
+    local airTime = now - (state.started or now)
+    local minVy = state.minVy or 0
+    local speed = math.max(state.airSpeed or 0, hvel.Magnitude)
+    state.airSpeed, state.minVy = 0, 0
+    if (airTime < 0.18 and minVy > -22) or now - (state.lastJumpAt or 0) < 0.18 then
+        return
+    end
+    state.lastJumpAt = now
+    local dir = nil
+    if hvel.Magnitude > 0.05 then
+        dir = hvel.Unit
+    else
+        local move = hum.MoveDirection
+        local flat = Vector3.new(move.X, 0, move.Z)
+        if flat.Magnitude > 0.05 then
+            dir = flat.Unit
+        end
+    end
+    if dir and speed > 0.5 then
+        pcall(function()
+            root.AssemblyLinearVelocity = Vector3.new(dir.X * speed, vel.Y, dir.Z * speed)
+        end)
+    end
     pcall(function()
-        root.AssemblyLinearVelocity = targetVel
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+    end)
+end
+
+-- Fast ladder climbing: while the Humanoid is in Climbing, holding up
+-- (W / Space / Up) or down (S / Down) drives vertical velocity at the
+-- configured speed instead of the slower default ladder speed.
+function Combat.updateFastLadder()
+    if Combat.FastLadder ~= true then
+        return
+    end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+    if not (char and hum and root) or hum.Health <= 0 or hum.Sit then
+        return
+    end
+    local okState, stateType = pcall(function()
+        return hum:GetState()
+    end)
+    if not okState or stateType ~= Enum.HumanoidStateType.Climbing then
+        return
+    end
+    local speed = math.clamp(tonumber(Combat.FastLadderSpeed) or 36, 8, 120)
+    local move = hum.MoveDirection
+    local cam = Camera or Workspace.CurrentCamera
+    local look = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+    local flatLook = Vector3.new(look.X, 0, look.Z)
+    if flatLook.Magnitude < 0.01 then
+        flatLook = Vector3.new(0, 0, -1)
+    end
+    flatLook = flatLook.Unit
+    local flatMove = Vector3.new(move.X, 0, move.Z)
+    local forwardDot = flatMove.Magnitude > 0.05 and flatMove.Unit:Dot(flatLook) or 0
+    local up = UserInputService:IsKeyDown(Enum.KeyCode.W)
+        or UserInputService:IsKeyDown(Enum.KeyCode.Space)
+        or UserInputService:IsKeyDown(Enum.KeyCode.Up)
+        or move.Y > 0.15
+        or forwardDot > 0.35
+    local down = UserInputService:IsKeyDown(Enum.KeyCode.S)
+        or UserInputService:IsKeyDown(Enum.KeyCode.Down)
+        or move.Y < -0.15
+        or forwardDot < -0.35
+    local vel = root.AssemblyLinearVelocity
+    if up and not down then
+        if vel.Y < speed then
+            pcall(function()
+                root.AssemblyLinearVelocity = Vector3.new(vel.X, speed, vel.Z)
+            end)
+        end
+    elseif down and not up then
+        if vel.Y > -speed then
+            pcall(function()
+                root.AssemblyLinearVelocity = Vector3.new(vel.X, -speed, vel.Z)
+            end)
+        end
+    end
+end
+
+-- Force thirdperson: Town's CameraClient keeps forcing LockFirstPerson while
+-- armed, so bind just before PlayerModule's camera update (priority 190) and
+-- switch to Classic with a locked zoom distance. Local body parts are made
+-- visible each frame; originals are restored when turned off/unloaded.
+function Combat.restoreThirdPerson()
+    local state = Combat.thirdPersonState
+    Combat.thirdPersonState = nil
+    pcall(function()
+        RunService:UnbindFromRenderStep("NegrohaxForceThirdPerson")
+    end)
+    pcall(function()
+        RunService:UnbindFromRenderStep("NegrohaxForceThirdPersonVisibility")
+    end)
+    if not state then
+        return
+    end
+    pcall(function()
+        LocalPlayer.CameraMinZoomDistance = state.oldMin
+        LocalPlayer.CameraMaxZoomDistance = state.oldMax
+    end)
+    for part, ltm in pairs(state.ltm or {}) do
+        if part.Parent then
+            pcall(function()
+                part.LocalTransparencyModifier = ltm
+            end)
+        end
+    end
+    pcall(function()
+        LocalPlayer.CameraMode = Enum.CameraMode.LockFirstPerson
+    end)
+end
+
+function Combat.updateThirdPerson()
+    local wanted = Combat.ForceThirdPerson == true or Combat.ForceThirdPersonHeld == true
+    if not wanted then
+        if Combat.thirdPersonState then
+            Combat.restoreThirdPerson()
+        end
+        return
+    end
+    if Combat.thirdPersonState then
+        return
+    end
+    local state = {
+        oldMin = LocalPlayer.CameraMinZoomDistance,
+        oldMax = LocalPlayer.CameraMaxZoomDistance,
+        ltm = setmetatable({}, { __mode = "k" }),
+    }
+    Combat.thirdPersonState = state
+    pcall(function()
+        RunService:UnbindFromRenderStep("NegrohaxForceThirdPerson")
+    end)
+    pcall(function()
+        RunService:UnbindFromRenderStep("NegrohaxForceThirdPersonVisibility")
+    end)
+    local function revealCharacter()
+        local char = LocalPlayer.Character
+        if not char then
+            return
+        end
+        for _, d in ipairs(char:GetDescendants()) do
+            if d:IsA("BasePart") then
+                if state.ltm[d] == nil then
+                    state.ltm[d] = d.LocalTransparencyModifier
+                end
+                if d.LocalTransparencyModifier ~= 0 then
+                    d.LocalTransparencyModifier = 0
+                end
+            end
+        end
+    end
+    local ok = pcall(function()
+        RunService:BindToRenderStep("NegrohaxForceThirdPerson", 190, function()
+            if Combat.thirdPersonState ~= state
+                or (Combat.ForceThirdPerson ~= true and Combat.ForceThirdPersonHeld ~= true) then
+                return
+            end
+            local dist = math.clamp(tonumber(Combat.ForceThirdPersonDistance) or 8.5, 3, 24)
+            LocalPlayer.CameraMode = Enum.CameraMode.Classic
+            LocalPlayer.CameraMinZoomDistance = dist
+            LocalPlayer.CameraMaxZoomDistance = dist
+            revealCharacter()
+        end)
+        -- Late pass after Town's visibility/camera handlers so the local body
+        -- stays opaque and visible while zoomed out.
+        RunService:BindToRenderStep("NegrohaxForceThirdPersonVisibility", 1000, function()
+            if Combat.thirdPersonState ~= state
+                or (Combat.ForceThirdPerson ~= true and Combat.ForceThirdPersonHeld ~= true) then
+                return
+            end
+            LocalPlayer.CameraMode = Enum.CameraMode.Classic
+            revealCharacter()
+        end)
+    end)
+    if not ok then
+        Combat.restoreThirdPerson()
+    end
+end
+
+-- Neverlose-style anti aim: spoofs the local Head hitbox by rotating the
+-- Neck Motor6D around its joint pivot and offsetting it in Torso space.
+-- Neverlose mode combines backward yaw with fast jitter + alternating desync
+-- offsets; Jitter/Spin/Backward/Static and pitch Down/Up are selectable.
+function Combat.restoreAntiAim()
+    local state = Combat.antiAimState
+    Combat.antiAimState = nil
+    if state and state.neck and state.neck.Parent then
+        pcall(function()
+            state.neck.C0 = state.baseC0
+        end)
+    end
+    if state and state.rootJoint and state.rootJoint.Parent and state.baseRootC0 then
+        pcall(function()
+            state.rootJoint.C0 = state.baseRootC0
+        end)
+    end
+end
+
+function Combat.updateAntiAim(now)
+    if Combat.AntiAim ~= true then
+        if Combat.antiAimState then
+            Combat.restoreAntiAim()
+        end
+        return
+    end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local torso = char and char:FindFirstChild("Torso")
+    local neck = torso and torso:FindFirstChild("Neck")
+    local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+    local rootJoint = root and root:FindFirstChild("RootJoint")
+    if not (char and hum and torso and neck) or hum.Health <= 0 then
+        if Combat.antiAimState then
+            Combat.restoreAntiAim()
+        end
+        return
+    end
+    local state = Combat.antiAimState
+    if state and (state.char ~= char or state.neck ~= neck or state.rootJoint ~= rootJoint) then
+        Combat.restoreAntiAim()
+        state = nil
+    end
+    if not state then
+        state = {
+            char = char,
+            neck = neck,
+            baseC0 = neck.C0,
+            rootJoint = rootJoint,
+            baseRootC0 = rootJoint and rootJoint.C0 or nil,
+            baseRootC1 = rootJoint and rootJoint.C1 or nil,
+        }
+        Combat.antiAimState = state
+    end
+    now = now or os.clock()
+    local mode = Combat.AntiAimMode or "Neverlose"
+    local jitter = math.clamp(tonumber(Combat.AntiAimJitter) or 45, 5, 120)
+    local spinSpeed = math.clamp(tonumber(Combat.AntiAimSpinSpeed) or 240, 30, 720)
+    local yaw, pitch = 0, 0
+    local offX, offY, offZ = 0, 0, 0
+    local bodyYaw = nil
+    if mode == "Neverlose" then
+        local sideSign = (math.floor(now * 8) % 2 == 0) and 1 or -1
+        local desyncSign = (math.floor(now * 2.5) % 2 == 0) and 1 or -1
+        yaw = 180 + sideSign * (jitter * 0.5) + desyncSign * (jitter * 0.35)
+        offX = desyncSign * 0.65 + sideSign * 0.2
+        offY = -0.35
+        offZ = 0.45
+    elseif mode == "Jitter" then
+        local sideSign = (math.floor(now * 8) % 2 == 0) and 1 or -1
+        yaw = sideSign * jitter
+        offX = sideSign * 0.65
+        offY = -0.2
+        offZ = 0.25
+    elseif mode == "Spin" then
+        yaw = (now * spinSpeed) % 360
+        local rad = math.rad(yaw)
+        offX = math.sin(rad) * 0.65
+        offZ = math.cos(rad) * 0.65
+        offY = -0.15
+    elseif mode == "Backward" then
+        -- Full-body backward anti-aim: rotate the Torso/limbs 180 degrees
+        -- relative to the camera's horizontal look direction (client camera
+        -- stays normal), then tuck the head straight down (~89 deg).
+        yaw = 0
+        offY = -0.35
+        offZ = 0.1
+        local cam = Camera or Workspace.CurrentCamera
+        if root and rootJoint and state.baseRootC0 and state.baseRootC1 and cam then
+            local look = cam.CFrame.LookVector
+            local flatLook = Vector3.new(look.X, 0, look.Z)
+            if flatLook.Magnitude < 0.01 then
+                local rl = root.CFrame.LookVector
+                flatLook = Vector3.new(rl.X, 0, rl.Z)
+            end
+            if flatLook.Magnitude > 0.01 then
+                flatLook = flatLook.Unit
+                local desiredLocal = root.CFrame:VectorToObjectSpace(-flatLook)
+                local dl = Vector3.new(desiredLocal.X, 0, desiredLocal.Z)
+                local torsoLocal = state.baseRootC0 * state.baseRootC1:Inverse()
+                local tf = torsoLocal.LookVector
+                tf = Vector3.new(tf.X, 0, tf.Z)
+                if dl.Magnitude > 0.01 and tf.Magnitude > 0.01 then
+                    dl = dl.Unit
+                    tf = tf.Unit
+                    local crossY = tf.Z * dl.X - tf.X * dl.Z
+                    bodyYaw = math.atan2(crossY, tf:Dot(dl))
+                    yaw = 0
+                end
+            end
+        end
+        if not bodyYaw then
+            -- No root joint/camera fallback: old neck-only backward.
+            yaw = 180
+            offY = -0.3
+            offZ = 0.75
+        end
+    elseif mode == "Back towards target" then
+        local root = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+        local targetChar = nil
+        if CurrentTarget and CurrentTarget.Parent then
+            local _, c = playerFromPart(CurrentTarget)
+            if c and c.Parent then
+                targetChar = c
+            end
+        end
+        if not targetChar then
+            local rc = Combat.RagebotChar
+            if rc and rc.Parent then
+                targetChar = rc
+            end
+        end
+        if not targetChar and root then
+            local stored = state.targetChar
+            if stored then
+                local sh = stored.Parent and stored:FindFirstChildOfClass("Humanoid")
+                if not (sh and sh.Health > 0) then
+                    state.targetChar = nil
+                    stored = nil
+                end
+            end
+            if not stored or now - (state.targetAt or 0) >= 0.25 then
+                state.targetAt = now
+                local bestChar, bestDist = nil, math.huge
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    if plr ~= LocalPlayer then
+                        local c = espTarget(plr)
+                        local r = c and (c:FindFirstChild("HumanoidRootPart") or c.PrimaryPart)
+                        if c and r then
+                            local dist = (r.Position - root.Position).Magnitude
+                            if dist < bestDist then
+                                bestDist = dist
+                                bestChar = c
+                            end
+                        end
+                    end
+                end
+                state.targetChar = bestChar
+                stored = bestChar
+            end
+            targetChar = stored
+        end
+        if targetChar and root then
+            local tPart = targetChar:FindFirstChild("Head")
+                or targetChar:FindFirstChild("HumanoidRootPart")
+                or targetChar.PrimaryPart
+            if tPart then
+                local delta = tPart.Position - root.Position
+                local flatTarget = Vector3.new(delta.X, 0, delta.Z)
+                if flatTarget.Magnitude > 0.1 then
+                    flatTarget = flatTarget.Unit
+                    local torsoLook = torso.CFrame.LookVector
+                    local tf = Vector3.new(torsoLook.X, 0, torsoLook.Z)
+                    if tf.Magnitude < 0.01 then
+                        tf = Vector3.new(0, 0, -1)
+                    end
+                    tf = tf.Unit
+                    local desired = -flatTarget
+                    local crossY = tf.Z * desired.X - tf.X * desired.Z
+                    yaw = math.deg(math.atan2(crossY, tf:Dot(desired)))
+                    local localTarget = torso.CFrame:VectorToObjectSpace(
+                        Vector3.new(flatTarget.X, 0, flatTarget.Z)
+                    )
+                    offX = localTarget.X * 0.55
+                    offZ = localTarget.Z * 0.55
+                    offY = -0.3
+                end
+            end
+        end
+        if yaw == 0 and offZ == 0 and offX == 0 then
+            yaw = 180
+            offY = -0.25
+            offZ = 0.5
+        end
+    else
+        yaw = math.clamp(tonumber(Combat.AntiAimAngle) or 90, 0, 180)
+        local rad = math.rad(yaw)
+        offX = math.sin(rad) * 0.55
+        offZ = math.abs(math.cos(rad)) * 0.35
+        offY = -0.15
+    end
+    local pitchMode = Combat.AntiAimPitch or "Down"
+    if pitchMode == "Down" then
+        pitch = (mode == "Backward" and -89 or -65)
+    elseif pitchMode == "Up" then
+        pitch = (mode == "Backward" and 89 or 65)
+    end
+    if state.rootJoint and state.baseRootC0 then
+        if mode == "Backward" and bodyYaw then
+            local rootPivot = state.baseRootC0.Position
+            local rootRot = CFrame.Angles(0, bodyYaw, 0)
+            pcall(function()
+                state.rootJoint.C0 = CFrame.new(rootPivot)
+                    * rootRot
+                    * CFrame.new(-rootPivot)
+                    * state.baseRootC0
+            end)
+        else
+            pcall(function()
+                state.rootJoint.C0 = state.baseRootC0
+            end)
+        end
+    end
+    local base = state.baseC0
+    local pivot = base.Position
+    local rot = CFrame.Angles(math.rad(pitch), math.rad(yaw), 0)
+    local offset = Vector3.new(offX, offY, offZ)
+    pcall(function()
+        neck.C0 = CFrame.new(pivot + offset) * rot * CFrame.new(-pivot) * base
     end)
 end
 
@@ -9131,6 +9950,61 @@ function Combat.targetPoint(part, now, char, withLead)
     return pos
 end
 
+-- Multipoint sample selection: pick the hitbox sample (center or one of the
+-- 8 corners at MultipointSpread% of the part size) closest to the current aim
+-- ray. Falls back to the center sample if the chosen edge point is hidden
+-- while visible check is on.
+function Combat.multipointPoint(part, base, char)
+    if not (part and part.Parent and base) then
+        return base
+    end
+    local cam = Camera or Workspace.CurrentCamera
+    if not cam then
+        return base
+    end
+    local origin = cam.CFrame.Position
+    local look = cam.CFrame.LookVector
+    local spread = math.clamp(tonumber(Combat.MultipointSpread) or 35, 5, 100) / 100
+    local half = part.Size * (0.5 * spread)
+    local cf = part.CFrame
+    local rx, uy, bz = cf.RightVector * half.X, cf.UpVector * half.Y, cf.LookVector * half.Z
+    local candidates = {
+        base,
+        base + rx + uy + bz,
+        base + rx + uy - bz,
+        base - rx + uy + bz,
+        base - rx + uy - bz,
+        base + rx - uy + bz,
+        base + rx - uy - bz,
+        base - rx - uy + bz,
+        base - rx - uy - bz,
+    }
+    local best, bestScore = base, -math.huge
+    for _, candidate in ipairs(candidates) do
+        local delta = candidate - origin
+        local dist = delta.Magnitude
+        if dist > 0.01 then
+            local score = look:Dot(delta / dist) - dist * 0.000001
+            if score > bestScore then
+                bestScore = score
+                best = candidate
+            end
+        end
+    end
+    if best ~= base and Combat.VisibleCheck and char and not isVisible(part, char, best) then
+        best = base
+    end
+    return best
+end
+
+function Combat.aimPoint(part, now, char, withLead)
+    local base = Combat.targetPoint(part, now, char, withLead)
+    if Combat.Multipoint ~= true then
+        return base
+    end
+    return Combat.multipointPoint(part, base, char or (part and part.Parent))
+end
+
 -- Target picker used by silent aim and the ragebot. It mirrors the scoring /
 -- filter rules of getBestTarget (which stays untouched for the manip/wallpen
 -- path) but scores each candidate at its corrected target point, so
@@ -9153,7 +10027,7 @@ function Combat.pickTargetInFov(center, radius, now, withLead)
         if char and char ~= localChar then
             local part = getAimPart(char, origin, look)
             if part and part:IsA("BasePart") then
-                local point = Combat.targetPoint(part, now, char, withLead == true)
+                local point = Combat.aimPoint(part, now, char, withLead == true)
                 local score = targetScore(part, center, radius, byDistance, origin, point)
                 if score and score < bestScore then
                     if not Combat.VisibleCheck or isVisible(part, char, point) then
@@ -9187,7 +10061,7 @@ function Combat.pickRagebotTarget(now, withLead)
         if char and char ~= localChar then
             local part = getAimPart(char, origin, look)
             if part and part:IsA("BasePart") then
-                local point = Combat.targetPoint(part, now, char, withLead == true)
+                local point = Combat.aimPoint(part, now, char, withLead == true)
                 local score = Combat.ragebotScore(point, origin, look)
                 if score and score < bestScore then
                     if not Combat.VisibleCheck or isVisible(part, char, point) then
@@ -9222,6 +10096,7 @@ do
     Visuals.ghostStore = { backtrack = {}, extrap = {} }
     Visuals.ghostSeen = setmetatable({}, { __mode = "k" })
     Visuals.selfBacktrackGhost = nil
+    Visuals.fakeLagGhost = nil
 
     local function destroyGhost(entry)
         if entry and entry.model then
@@ -9235,6 +10110,10 @@ do
         if Visuals.selfBacktrackGhost then
             destroyGhost(Visuals.selfBacktrackGhost)
             Visuals.selfBacktrackGhost = nil
+        end
+        if Visuals.fakeLagGhost then
+            destroyGhost(Visuals.fakeLagGhost)
+            Visuals.fakeLagGhost = nil
         end
         local store = Visuals.ghostStore
         if not store then
@@ -9570,6 +10449,45 @@ do
             destroyGhost(selfEntry)
             Visuals.selfBacktrackGhost = nil
         end
+
+        -- Fake Lag ghost: a ghost of the local character left at the anchor
+        -- captured at the start of the current Fake Lag throttle window (where
+        -- the server/other players still see you while packets are throttled).
+        local fakeAnchor = Combat.FakeLagAnchor
+        local wantFake = Visuals.FakeLagChams == true
+            and fakeAnchor ~= nil
+            and Combat.FakeLagAnchorChar == selfChar
+            and selfChar ~= nil
+            and selfHum ~= nil
+            and selfHum.Health > 0
+            and selfRoot ~= nil
+        local fakeEntry = Visuals.fakeLagGhost
+        if wantFake then
+            if not fakeEntry or fakeEntry.char ~= selfChar
+                or not fakeEntry.model or not fakeEntry.model.Parent then
+                if fakeEntry then
+                    destroyGhost(fakeEntry)
+                end
+                local fakeColor = Visuals.FakeLagChamColor
+                    or Color3.fromRGB(120, 255, 170)
+                fakeEntry = createGhost(selfChar, "fakelag", fakeColor)
+                Visuals.fakeLagGhost = fakeEntry
+            end
+            if fakeEntry then
+                local fakeColor = Visuals.FakeLagChamColor
+                    or Color3.fromRGB(120, 255, 170)
+                applyGhostStyle(fakeEntry, fakeColor)
+                local fakeRootOffset = selfRoot.CFrame:ToObjectSpace(selfChar:GetPivot())
+                local fakePivot = fakeAnchor * fakeRootOffset
+                if fakeEntry.lastPivot ~= fakePivot then
+                    fakeEntry.lastPivot = fakePivot
+                    fakeEntry.model:PivotTo(fakePivot)
+                end
+            end
+        elseif fakeEntry then
+            destroyGhost(fakeEntry)
+            Visuals.fakeLagGhost = nil
+        end
     end
 end
 
@@ -9675,7 +10593,7 @@ function Combat.updateRagebot(now)
         local _, lockChar = playerFromPart(lockPart)
         if lockChar and lockChar.Parent then
             part, char = lockPart, lockChar
-            point = Combat.targetPoint(part, now, char, true)
+            point = Combat.aimPoint(part, now, char, true)
             Combat.RagebotCheckAt = now + 0.045
         end
     end
@@ -9692,7 +10610,7 @@ function Combat.updateRagebot(now)
             Combat.RagebotCheckAt = now + 0.045
             local plr = Players:GetPlayerFromCharacter(cachedChar)
             if plr and espTarget(plr) == cachedChar then
-                local cachedPoint = Combat.targetPoint(cachedPart, now, cachedChar, true)
+                local cachedPoint = Combat.aimPoint(cachedPart, now, cachedChar, true)
                 local score = Combat.ragebotScore(cachedPoint, origin, look)
                 if score and (not Combat.VisibleCheck or isVisible(cachedPart, cachedChar, cachedPoint)) then
                     part, char, point = cachedPart, cachedChar, cachedPoint
@@ -9765,7 +10683,7 @@ function Combat.updateRagebot(now)
 
     -- Only recompute the corrected aim point (and visibility if enabled) on a
     -- frame where the ragebot can actually click.
-    point = Combat.targetPoint(part, now, char, true)
+    point = Combat.aimPoint(part, now, char, true)
     Combat.RagebotPoint = point
     if Combat.VisibleCheck and not isVisible(part, char, point) then
         return
@@ -11161,7 +12079,7 @@ function Bullet.Silent.validTarget(char)
 
     -- Backtrack / extrapolation / resolver corrected point, so silent-aim
     -- validation matches the same corrected positions used for picking.
-    local scorePos = Combat.targetPoint(part, nil, char, false)
+    local scorePos = Combat.aimPoint(part, nil, char, false)
 
     -- Ragebot targets are 360-degree: no screen/FOV cone check for them, just
     -- eligibility (checked above via espTarget) and visible check below.
@@ -11411,7 +12329,9 @@ function Hud.bindEntries()
         { raw = "Speed Hack",   label = "Speed",        flag = flags.town_speed_hack_key, state = st(Combat.SpeedHack or Combat.SpeedHackHeld == true, Combat.SpeedHackHeld == true), active = (Combat.SpeedHack or Combat.SpeedHackHeld == true) },
         { raw = "Bhop",         label = "Bhop",         flag = flags.town_bhop_key, state = st(Combat.BhopVelocity or Combat.BhopHeld == true, Combat.BhopHeld == true), active = (Combat.BhopVelocity or Combat.BhopHeld == true) },
         { raw = "Normal Bhop",  label = "Normal Bhop",  flag = flags.town_bhop_normal_key, state = st(Combat.BhopNormal or Combat.BhopNormalHeld == true, Combat.BhopNormalHeld == true), active = (Combat.BhopNormal or Combat.BhopNormalHeld == true) },
-        { raw = "Head Surf",    label = "Head Surf",    flag = flags.town_head_surf_key, state = st(Visuals.HeadSurf or Combat.HeadSurfHeld == true, Combat.HeadSurfHeld == true), active = (Visuals.HeadSurf or Combat.HeadSurfHeld == true) },
+        { raw = "Quick Peek",   label = "Quick Peek",   flag = flags.town_quick_peek_key, state = st(Combat.quickPeekState ~= nil, Combat.quickPeekState ~= nil and Combat.QuickPeekHeld == true), active = Combat.quickPeekState ~= nil },
+        { raw = "Slow Walk",    label = "Slow Walk",    flag = flags.town_slow_walk_key, state = st(Combat.SlowWalk or Combat.SlowWalkHeld == true, Combat.SlowWalkHeld == true), active = (Combat.SlowWalk or Combat.SlowWalkHeld == true) },
+        { raw = "Force 3P",     label = "Force 3P",     flag = flags.town_force_thirdperson_key, state = st(Combat.ForceThirdPerson or Combat.ForceThirdPersonHeld == true, Combat.ForceThirdPersonHeld == true), active = (Combat.ForceThirdPerson or Combat.ForceThirdPersonHeld == true) },
         { raw = "Set Spawn",    label = "Set Spawn",    flag = flags.town_key_setspawn, state = "KEY", active = false },
         { raw = "Spawn Now",    label = "Spawn Now",    flag = flags.town_key_spawnnow, state = "KEY", active = false },
     }
@@ -12469,8 +13389,8 @@ function Bullet.Tracers.fire()
     if forced then
         target = packetPart
         targetPos = target.Position
-        if kind == "silent" and Combat.targetPoint then
-            targetPos = Combat.targetPoint(target, now, target.Parent, false)
+        if kind == "silent" and Combat.aimPoint then
+            targetPos = Combat.aimPoint(target, now, target.Parent, false)
         end
         point = targetPos
         -- Bullet / origin manipulation draws origin -> virtual firing point ->
@@ -13366,17 +14286,17 @@ local function updateFeatures(dt)
     pollBind("town_speed_hack_key", "SpeedHackHeld", "SpeedHackKeyDown")
     pollBind("town_bhop_key", "BhopHeld", "BhopKeyDown")
     pollBind("town_bhop_normal_key", "BhopNormalHeld", "BhopNormalKeyDown")
-    pollBind("town_head_surf_key", "HeadSurfHeld", "HeadSurfKeyDown", function()
-        -- Toggle mode flips the master feature so the HUD/UI toggle stays in
-        -- sync; Hold/Always continue through HeadSurfHeld as a momentary arm.
-        local newValue = not (Visuals.HeadSurf == true)
-        Visuals.HeadSurf = newValue
-        local ctl = Library.Controls and Library.Controls.town_head_surf
+    pollBind("town_quick_peek_key", "QuickPeekHeld", "QuickPeekKeyDown")
+    pollBind("town_slow_walk_key", "SlowWalkHeld", "SlowWalkKeyDown")
+    pollBind("town_force_thirdperson_key", "ForceThirdPersonHeld", "ForceThirdPersonKeyDown", function()
+        local newValue = not (Combat.ForceThirdPerson == true)
+        Combat.ForceThirdPerson = newValue
+        local ctl = Library.Controls and Library.Controls.town_force_thirdperson
         if ctl and ctl.Set and ctl.Value ~= newValue then
             ctl:Set(newValue)
         end
-        if Combat.resetHeadSurf then
-            Combat.resetHeadSurf()
+        if Combat.updateThirdPerson then
+            Combat.updateThirdPerson()
         end
         if Hud.refreshBinds then
             Hud.refreshBinds()
@@ -13391,16 +14311,55 @@ local function updateFeatures(dt)
         end
     end
 
+    -- Fake Lag: periodic outgoing bandwidth throttling. While a lag window is
+    -- active the server/other players keep seeing the anchor position captured
+    -- at the window start; a short flush window lets packets through between
+    -- cycles so the server stays in sync. The anchor is drawn as a local ghost.
+    local fakeLagActive = Combat.FakeLag == true
+    if not fakeLagActive then
+        if Combat.FakeLagLagging or Combat.FakeLagUntil ~= 0 or Combat.FakeLagFlushUntil ~= 0
+            or Combat.FakeLagAnchor ~= nil or Combat.FakeLagAnchorChar ~= nil then
+            Combat.resetFakeLag()
+        end
+    else
+        local flChar = LocalPlayer.Character
+        local flRoot = flChar and flChar:FindFirstChild("HumanoidRootPart")
+        local flHum = flChar and flChar:FindFirstChildOfClass("Humanoid")
+        if not (flChar and flRoot and flHum and flHum.Health > 0) then
+            if Combat.FakeLagLagging or Combat.FakeLagUntil ~= 0 or Combat.FakeLagFlushUntil ~= 0
+                or Combat.FakeLagAnchor ~= nil or Combat.FakeLagAnchorChar ~= nil then
+                Combat.resetFakeLag()
+            end
+        elseif Combat.FakeLagLagging then
+            if now >= (Combat.FakeLagUntil or 0) then
+                Combat.FakeLagLagging = false
+                Combat.FakeLagUntil = 0
+                local flushMs = math.clamp(tonumber(Combat.FakeLagFlush) or 80, 10, 500)
+                Combat.FakeLagFlushUntil = now + flushMs / 1000
+            end
+        elseif (Combat.FakeLagFlushUntil or 0) > now then
+            -- Flush window: bandwidth is released briefly before the next cycle.
+        else
+            local lagMs = math.clamp(tonumber(Combat.FakeLagDelay) or 300, 50, 3000)
+            Combat.FakeLagFlushUntil = 0
+            Combat.FakeLagLagging = true
+            Combat.FakeLagUntil = now + lagMs / 1000
+            Combat.FakeLagAnchor = flRoot.CFrame
+            Combat.FakeLagAnchorChar = flChar
+        end
+    end
+    Combat.applyLagThrottle()
+
     -- Self Backtrack (fakelag): automatically throttles outgoing bandwidth for
     -- a short burst when a strafe around a corner is detected. The local
     -- player keeps moving/peeking/shooting while the server still sees the
-    -- anchor position; outgoing bandwidth is restored when the burst ends.
+    -- anchor position; outgoing bandwidth is restored when the burst ends
+    -- (or stays throttled if Fake Lag is still active). While Fake Lag is on,
+    -- its lag window stacks on top of the Self Backtrack burst duration.
     if not Combat.SelfBacktrack then
         if Combat.SelfBacktrackLagging then
             Combat.SelfBacktrackLagging = false
-            pcall(function()
-                game:GetService("NetworkClient"):SetOutgoingKBPSLimit(0)
-            end)
+            Combat.applyLagThrottle()
         end
         Combat.SelfBacktrackSaved = nil
         Combat.SelfBacktrackChar = nil
@@ -13414,9 +14373,7 @@ local function updateFeatures(dt)
         if not (char and root and hum and hum.Health > 0) then
             if Combat.SelfBacktrackLagging then
                 Combat.SelfBacktrackLagging = false
-                pcall(function()
-                    game:GetService("NetworkClient"):SetOutgoingKBPSLimit(0)
-                end)
+                Combat.applyLagThrottle()
             end
             Combat.SelfBacktrackSaved = nil
             Combat.SelfBacktrackChar = nil
@@ -13431,9 +14388,7 @@ local function updateFeatures(dt)
                 Combat.SelfBacktrackChar = nil
                 Combat.SelfBacktrackSavedAt = 0
                 Combat.SelfBacktrackCooldownUntil = now + 0.25
-                pcall(function()
-                    game:GetService("NetworkClient"):SetOutgoingKBPSLimit(0)
-                end)
+                Combat.applyLagThrottle()
             end
         else
             local corner = Combat.cornerPeekReady and Combat.cornerPeekReady() or false
@@ -13441,16 +14396,22 @@ local function updateFeatures(dt)
                 Combat.SelfBacktrackArmed = true
             elseif Combat.SelfBacktrackArmed and now >= (Combat.SelfBacktrackCooldownUntil or 0) then
                 local lagMs = math.clamp(tonumber(Combat.SelfBacktrackDelay) or 300, 100, 2000)
-                local ok = pcall(function()
-                    game:GetService("NetworkClient"):SetOutgoingKBPSLimit(1)
-                end)
-                if ok then
-                    Combat.SelfBacktrackLagging = true
-                    Combat.SelfBacktrackLagUntil = now + lagMs / 1000
-                    Combat.SelfBacktrackSaved = root.CFrame
-                    Combat.SelfBacktrackChar = char
-                    Combat.SelfBacktrackSavedAt = now
-                    Combat.SelfBacktrackArmed = false
+                if Combat.FakeLag == true or Combat.FakeLagLagging then
+                    lagMs = lagMs + math.clamp(tonumber(Combat.FakeLagDelay) or 300, 50, 3000)
+                end
+                Combat.SelfBacktrackLagging = true
+                Combat.SelfBacktrackLagUntil = now + lagMs / 1000
+                Combat.SelfBacktrackSaved = root.CFrame
+                Combat.SelfBacktrackChar = char
+                Combat.SelfBacktrackSavedAt = now
+                Combat.SelfBacktrackArmed = false
+                if not Combat.applyLagThrottle() then
+                    Combat.SelfBacktrackLagging = false
+                    Combat.SelfBacktrackLagUntil = 0
+                    Combat.SelfBacktrackSaved = nil
+                    Combat.SelfBacktrackChar = nil
+                    Combat.SelfBacktrackSavedAt = 0
+                    Combat.SelfBacktrackArmed = true
                 end
             end
         end
@@ -13499,6 +14460,17 @@ local function updateFeatures(dt)
     if Combat.AntiKnock or Combat.antiKnockState then
         if Combat.updateAntiKnock then
             Combat.updateAntiKnock()
+        end
+    end
+
+    if Combat.ForceThirdPerson or Combat.ForceThirdPersonHeld or Combat.thirdPersonState then
+        if Combat.updateThirdPerson then
+            Combat.updateThirdPerson()
+        end
+    end
+    if Combat.AntiAim or Combat.antiAimState then
+        if Combat.updateAntiAim then
+            Combat.updateAntiAim(now)
         end
     end
 
@@ -13623,6 +14595,9 @@ local function updateFeatures(dt)
             end
             if Combat.resolverPosition then
                 aimPos = Combat.resolverPosition(part, aimPos)
+            end
+            if Combat.Multipoint and Combat.multipointPoint then
+                aimPos = Combat.multipointPoint(part, aimPos, part.Parent)
             end
 
             local goal = CFrame.lookAt(origin, aimPos)
@@ -14338,11 +15313,24 @@ local function updateFeatures(dt)
             if not Hud.selfChamParts or Hud.selfChamChar ~= selfChar then
                 Hud.selfChamParts = Visuals.captureChamParts(selfChar)
             end
+            local selfBodyAlpha = Visuals.ChamBodyTransparency
+            if Combat.ForceThirdPerson then
+                selfBodyAlpha = 0
+            end
             Visuals.applyChamParts(
                 Hud.selfChamParts,
                 Visuals.ChamMaterial,
-                Visuals.ChamBodyTransparency
+                selfBodyAlpha
             )
+            if Combat.ForceThirdPerson then
+                for _, rec in ipairs(Hud.selfChamParts) do
+                    if rec.part and rec.part.Parent then
+                        pcall(function()
+                            rec.part.LocalTransparencyModifier = 0
+                        end)
+                    end
+                end
+            end
         end
     elseif Hud.selfCham then
         if Hud.selfChamParts then
@@ -14403,6 +15391,16 @@ local function updateFeatures(dt)
 
     if Visuals.UpdatePreview then
         Visuals.UpdatePreview(dt, now)
+    end
+    if (Combat.ForceThirdPerson or Combat.ForceThirdPersonHeld) and Combat.thirdPersonState then
+        local tpChar = LocalPlayer.Character
+        if tpChar then
+            for _, d in ipairs(tpChar:GetDescendants()) do
+                if d:IsA("BasePart") and d.LocalTransparencyModifier ~= 0 then
+                    d.LocalTransparencyModifier = 0
+                end
+            end
+        end
     end
 end
 
@@ -14631,6 +15629,7 @@ local function cleanupFeatures()
     Visuals.BacktrackChams = false
     Visuals.ExtrapChams = false
     Visuals.SelfBacktrackChams = false
+    Visuals.FakeLagChams = false
     if Visuals.clearGhostChams then
         Visuals.clearGhostChams()
     end
@@ -14767,11 +15766,6 @@ local function cleanupFeatures()
         Visuals.HitboxExpander = false
         Visuals.applyHitboxExpander(true)
     end
-    Visuals.HeadSurf = false
-    if Combat.resetHeadSurf then
-        Combat.resetHeadSurf()
-    end
-
     if fovConn then
         fovConn:Disconnect()
         fovConn = nil
@@ -14832,8 +15826,30 @@ local function cleanupFeatures()
     Combat.BhopNormalHeld = false
     Combat.BhopNormalKeyDown = false
     Combat.bhopNormalState = nil
-    Combat.HeadSurfHeld = false
-    Combat.HeadSurfKeyDown = false
+    Combat.QuickPeek = false
+    Combat.QuickPeekHeld = false
+    Combat.QuickPeekKeyDown = false
+    Combat.QuickPeekDistance = 5.5
+    Combat.QuickPeekSpeed = 34
+    Combat.QuickPeekSide = "Auto"
+    Combat.quickPeekState = nil
+    Combat.AirStrafe = false
+    Combat.AirStrafeAccel = 45
+    Combat.AirStrafeMax = 130
+    Combat.StrafeAssist = false
+    Combat.StrafeAssistGain = 28
+    Combat.StrafeAssistMax = 160
+    Combat.airStrafeAt = 0
+    Combat.EdgeJump = false
+    Combat.edgeJumpAt = 0
+    Combat.JumpBug = false
+    Combat.jumpBugState = nil
+    Combat.SlowWalk = false
+    Combat.SlowWalkHeld = false
+    Combat.SlowWalkKeyDown = false
+    Combat.SlowWalkPercent = 50
+    Combat.FastLadder = false
+    Combat.FastLadderSpeed = 36
 
     Combat.FastFire = false
     applyFireRate()
@@ -14858,6 +15874,17 @@ local function cleanupFeatures()
     Combat.AutoDefib = false
     Combat.AutoDefibAt = 0
     Combat.AutoDefibSpawnAt = 0
+    Combat.ForceThirdPerson = false
+    Combat.ForceThirdPersonHeld = false
+    Combat.ForceThirdPersonKeyDown = false
+    Combat.ForceThirdPersonDistance = 8.5
+    if Combat.restoreThirdPerson then
+        Combat.restoreThirdPerson()
+    end
+    Combat.AntiAim = false
+    if Combat.restoreAntiAim then
+        Combat.restoreAntiAim()
+    end
 
     Combat.SilentAim = false
     Bullet.Silent.Target, Bullet.Silent.Char = nil, nil
@@ -14866,18 +15893,25 @@ local function cleanupFeatures()
     Combat.InfiniteJump = false
     Combat.Backtrack = false
     Combat.SelfBacktrack = false
-    if Combat.SelfBacktrackLagging then
-        Combat.SelfBacktrackLagging = false
-        pcall(function()
-            game:GetService("NetworkClient"):SetOutgoingKBPSLimit(0)
-        end)
-    end
+    Combat.FakeLag = false
+    Combat.FakeLagDelay = 300
+    Combat.FakeLagFlush = 80
+    Combat.FakeLagLagging = false
+    Combat.FakeLagUntil = 0
+    Combat.FakeLagFlushUntil = 0
+    Combat.FakeLagAnchor = nil
+    Combat.FakeLagAnchorChar = nil
+    Combat.SelfBacktrackLagging = false
     Combat.SelfBacktrackSaved = nil
     Combat.SelfBacktrackChar = nil
     Combat.SelfBacktrackSavedAt = 0
     Combat.SelfBacktrackLagUntil = 0
     Combat.SelfBacktrackArmed = true
     Combat.SelfBacktrackCooldownUntil = 0
+    Combat.LagThrottled = false
+    pcall(function()
+        game:GetService("NetworkClient"):SetOutgoingKBPSLimit(0)
+    end)
 
     for _, conn in ipairs(chatConnections) do
         pcall(function()
@@ -14974,9 +16008,24 @@ Library:Connect(RunService.Stepped, function()
     if Combat.updateBhopNormal then
         Combat.updateBhopNormal()
     end
-    if Visuals.HeadSurf or Combat.HeadSurfHeld or Combat.headSurfState then
-        if Combat.updateHeadSurf then
-            Combat.updateHeadSurf()
+    if Combat.updateAirStrafe then
+        Combat.updateAirStrafe()
+    end
+    if Combat.updateSlowWalk then
+        Combat.updateSlowWalk()
+    end
+    if Combat.updateEdgeJump then
+        Combat.updateEdgeJump()
+    end
+    if Combat.updateJumpBug then
+        Combat.updateJumpBug()
+    end
+    if Combat.updateFastLadder then
+        Combat.updateFastLadder()
+    end
+    if Combat.QuickPeek or Combat.quickPeekState then
+        if Combat.updateQuickPeek then
+            Combat.updateQuickPeek()
         end
     end
 end)
@@ -15208,8 +16257,34 @@ AimSection:Dropdown({
     Default = Combat.TargetPart,
     Callback = function(value)
         Combat.TargetPart = value
+        CurrentTarget = nil
     end,
 })
+
+AimSection:Toggle({
+    Name = "multipoint",
+    Flag = "town_aim_multipoint",
+    Default = Combat.Multipoint,
+    Callback = function(value)
+        Combat.Multipoint = value
+    end,
+})
+
+AimSection:Slider({
+    Name = "multipoint spread",
+    Flag = "town_aim_multipoint_spread",
+    Min = 10,
+    Max = 100,
+    Default = Combat.MultipointSpread,
+    Step = 5,
+    Suffix = "%",
+    Callback = function(value)
+        Combat.MultipointSpread = value
+    end,
+})
+
+AimSection:Label({ Name = "multipoint samples hitbox center + 8 corners" })
+AimSection:Label({ Name = "aims at the point closest to your crosshair; spread = % of hitbox" })
 
 AimSection:Dropdown({
     Name = "target mode",
@@ -15480,6 +16555,83 @@ Hud.resolverSection:Toggle({
 Hud.resolverSection:Label({ Name = "pitch: aims centre mass when root/head is spoofed" })
 Hud.resolverSection:Label({ Name = "desync: aims the settled torso path when jittering" })
 Hud.resolverSection:Label({ Name = "applies to aimbot, silent aim + ragebot" })
+
+Hud.antiAimSection = CombatPage:Section({ Name = "Anti Aim", Side = 2 })
+
+Hud.antiAimSection:Toggle({
+    Name = "anti aim",
+    Flag = "town_aa",
+    Default = Combat.AntiAim,
+    Callback = function(value)
+        Combat.AntiAim = value
+        if not value and Combat.restoreAntiAim then
+            Combat.restoreAntiAim()
+        end
+    end,
+})
+
+Hud.antiAimSection:Dropdown({
+    Name = "anti aim mode",
+    Flag = "town_aa_mode",
+    Items = { "Neverlose", "Jitter", "Spin", "Backward", "Back towards target", "Static" },
+    Default = Combat.AntiAimMode,
+    Callback = function(value)
+        Combat.AntiAimMode = value
+    end,
+})
+
+Hud.antiAimSection:Dropdown({
+    Name = "anti aim pitch",
+    Flag = "town_aa_pitch",
+    Items = { "Off", "Down", "Up" },
+    Default = Combat.AntiAimPitch,
+    Callback = function(value)
+        Combat.AntiAimPitch = value
+    end,
+})
+
+Hud.antiAimSection:Slider({
+    Name = "anti aim jitter",
+    Flag = "town_aa_jitter",
+    Min = 5,
+    Max = 120,
+    Default = Combat.AntiAimJitter,
+    Step = 5,
+    Suffix = " deg",
+    Callback = function(value)
+        Combat.AntiAimJitter = value
+    end,
+})
+
+Hud.antiAimSection:Slider({
+    Name = "anti aim spin speed",
+    Flag = "town_aa_spin_speed",
+    Min = 30,
+    Max = 720,
+    Default = Combat.AntiAimSpinSpeed,
+    Step = 10,
+    Suffix = " deg/s",
+    Callback = function(value)
+        Combat.AntiAimSpinSpeed = value
+    end,
+})
+
+Hud.antiAimSection:Slider({
+    Name = "anti aim static angle",
+    Flag = "town_aa_angle",
+    Min = 0,
+    Max = 180,
+    Default = Combat.AntiAimAngle,
+    Step = 5,
+    Suffix = " deg",
+    Callback = function(value)
+        Combat.AntiAimAngle = value
+    end,
+})
+
+Hud.antiAimSection:Label({ Name = "neverlose: backward + fast jitter + alternating desync" })
+Hud.antiAimSection:Label({ Name = "spoofs your head/neck hitbox orientation and offset" })
+Hud.antiAimSection:Label({ Name = "jitter/spin/backward/static modes + down/up pitch" })
 
 AimInfo:Toggle({
     Name = "no recoil",
@@ -17217,6 +18369,24 @@ Hud.ghostChamSection:Label({ Name = "self backtrack cham color" }):Colorpicker({
     end,
 })
 
+Hud.ghostChamSection:Toggle({
+    Name = "fake lag chams",
+    Flag = "town_esp_fake_lag_chams",
+    Default = Visuals.FakeLagChams,
+    Callback = function(value)
+        Visuals.FakeLagChams = value
+    end,
+})
+
+Hud.ghostChamSection:Label({ Name = "fake lag cham color" }):Colorpicker({
+    Name = "fake lag cham color",
+    Flag = "town_esp_fake_lag_cham_color",
+    Default = Visuals.FakeLagChamColor,
+    Callback = function(color)
+        Visuals.FakeLagChamColor = color
+    end,
+})
+
 Hud.ghostChamSection:Slider({
     Name = "ghost body transparency",
     Flag = "town_esp_ghost_cham_transparency",
@@ -17281,6 +18451,7 @@ Hud.ghostChamSection:Slider({
 Hud.ghostChamSection:Label({ Name = "backtrack ghost = where enemy was (backtrack ms)" })
 Hud.ghostChamSection:Label({ Name = "extrapolation ghost = predicted hitbox (extrap ticks)" })
 Hud.ghostChamSection:Label({ Name = "self backtrack ghost = where others still see you (lag anchor)" })
+Hud.ghostChamSection:Label({ Name = "fake lag ghost = where others see you while fake lag throttles" })
 
 StyleSection:Toggle({
     Name = "rainbow",
@@ -17452,6 +18623,46 @@ Hud.cameraSection:Slider({
 
 Hud.cameraSection:Label({ Name = "offsets the held gun's ViewModelOffset; 0 = default" })
 Hud.cameraSection:Label({ Name = "fov / no bob / no recoil live in World and Aimbot" })
+
+Hud.cameraSection:Toggle({
+    Name = "force thirdperson",
+    Flag = "town_force_thirdperson",
+    Default = Combat.ForceThirdPerson,
+    Callback = function(value)
+        Combat.ForceThirdPerson = value
+        if Combat.updateThirdPerson then
+            Combat.updateThirdPerson()
+        end
+    end,
+})
+
+Hud.cameraSection:Slider({
+    Name = "force thirdperson distance",
+    Flag = "town_force_thirdperson_distance",
+    Min = 4,
+    Max = 20,
+    Default = Combat.ForceThirdPersonDistance,
+    Step = 0.5,
+    Suffix = " studs",
+    Callback = function(value)
+        Combat.ForceThirdPersonDistance = value
+    end,
+})
+
+Hud.cameraSection:Label({ Name = "force thirdperson key (toggle / hold / always)" }):Keybind({
+    Name = "force thirdperson key",
+    Flag = "town_force_thirdperson_key",
+    Default = Enum.KeyCode.V,
+    Mode = "Toggle",
+    ShowInList = true,
+    Callback = function()
+        Hud.refreshBinds()
+    end,
+})
+
+Hud.cameraSection:Label({ Name = "forces classic camera zoomed out; keeps your body visible" })
+Hud.cameraSection:Label({ Name = "locks zoom distance while on; restores firstperson when off" })
+Hud.cameraSection:Label({ Name = "V toggles force thirdperson (right-click key for hold/always)" })
 
 Hud.hitMarkerSection:Toggle({
     Name = "hit markers",
@@ -17933,36 +19144,223 @@ local function townSettingsTail()
         MoveSection:Label({ Name = "keybind works even when the speed hack toggle is off" })
 
         MoveSection:Toggle({
-            Name = "head surf",
-            Flag = "town_head_surf",
-            Default = Visuals.HeadSurf,
+            Name = "quick peek",
+            Flag = "town_quick_peek",
+            Default = Combat.QuickPeek,
             Callback = function(value)
-                Visuals.HeadSurf = value
-                if Combat.resetHeadSurf then
-                    Combat.resetHeadSurf()
-                end
-                if Hud.refreshBinds then
-                    Hud.refreshBinds()
-                end
+                Combat.QuickPeek = value
             end,
         })
 
-        MoveSection:Label({ Name = "head surf key (toggle / hold / always)" }):Keybind({
-            Name = "head surf key",
-            Flag = "town_head_surf_key",
-            Default = Enum.KeyCode.V,
-            Mode = "Toggle",
+        MoveSection:Slider({
+            Name = "peek distance",
+            Flag = "town_quick_peek_distance",
+            Min = 1,
+            Max = 14,
+            Default = Combat.QuickPeekDistance,
+            Step = 0.5,
+            Suffix = " studs",
+            Callback = function(value)
+                Combat.QuickPeekDistance = value
+            end,
+        })
+
+        MoveSection:Slider({
+            Name = "peek speed",
+            Flag = "town_quick_peek_speed",
+            Min = 8,
+            Max = 120,
+            Default = Combat.QuickPeekSpeed,
+            Step = 1,
+            Suffix = " st/s",
+            Callback = function(value)
+                Combat.QuickPeekSpeed = value
+            end,
+        })
+
+        MoveSection:Dropdown({
+            Name = "peek side",
+            Flag = "town_quick_peek_side",
+            Items = { "Auto", "Left", "Right" },
+            Default = Combat.QuickPeekSide,
+            Callback = function(value)
+                Combat.QuickPeekSide = value
+            end,
+        })
+
+        MoveSection:Label({ Name = "quick peek key (hold to peek, release to return)" }):Keybind({
+            Name = "quick peek key",
+            Flag = "town_quick_peek_key",
+            Default = Enum.KeyCode.Q,
+            Mode = "Hold",
             ShowInList = true,
             Callback = function()
                 Hud.refreshBinds()
             end,
         })
 
-        MoveSection:Label({ Name = "hold W + jump near a ceiling/overhang to attach" })
-        MoveSection:Label({ Name = "A/D/S steers along the surface; release move to drop" })
-        MoveSection:Label({ Name = "V toggles head surf on/off (right-click key to rebind/mode)" })
-        MoveSection:Label({ Name = "auto-glides along ceilings, ramp undersides + overhangs" })
-        MoveSection:Label({ Name = "momentum is kept while your head stays pressed to the surface" })
+        MoveSection:Label({ Name = "hold Q to strafe out; release returns to your anchor" })
+        MoveSection:Label({ Name = "auto side: A/D at start or the more open side" })
+        MoveSection:Label({ Name = "toggle enables it; right-click key for toggle/hold/always" })
+
+        MoveSection:Toggle({
+            Name = "air strafe",
+            Flag = "town_air_strafe",
+            Default = Combat.AirStrafe,
+            Callback = function(value)
+                Combat.AirStrafe = value
+            end,
+        })
+
+        MoveSection:Slider({
+            Name = "air strafe accel",
+            Flag = "town_air_strafe_accel",
+            Min = 10,
+            Max = 200,
+            Default = Combat.AirStrafeAccel,
+            Step = 1,
+            Suffix = " st/s^2",
+            Callback = function(value)
+                Combat.AirStrafeAccel = value
+            end,
+        })
+
+        MoveSection:Slider({
+            Name = "air strafe max",
+            Flag = "town_air_strafe_max",
+            Min = 20,
+            Max = 400,
+            Default = Combat.AirStrafeMax,
+            Step = 5,
+            Suffix = " st/s",
+            Callback = function(value)
+                Combat.AirStrafeMax = value
+            end,
+        })
+
+        MoveSection:Label({ Name = "air control toward move keys on the physics step" })
+        MoveSection:Label({ Name = "3-point collision avoidance slides along walls, not into them" })
+
+        MoveSection:Toggle({
+            Name = "strafe assist",
+            Flag = "town_strafe_assist",
+            Default = Combat.StrafeAssist,
+            Callback = function(value)
+                Combat.StrafeAssist = value
+            end,
+        })
+
+        MoveSection:Slider({
+            Name = "strafe assist gain",
+            Flag = "town_strafe_assist_gain",
+            Min = 0,
+            Max = 150,
+            Default = Combat.StrafeAssistGain,
+            Step = 1,
+            Suffix = " st/s^2",
+            Callback = function(value)
+                Combat.StrafeAssistGain = value
+            end,
+        })
+
+        MoveSection:Slider({
+            Name = "strafe assist max",
+            Flag = "town_strafe_assist_max",
+            Min = 20,
+            Max = 400,
+            Default = Combat.StrafeAssistMax,
+            Step = 5,
+            Suffix = " st/s",
+            Callback = function(value)
+                Combat.StrafeAssistMax = value
+            end,
+        })
+
+        MoveSection:Label({ Name = "adds speed while holding A/D in the air + steers the strafe" })
+
+        MoveSection:Toggle({
+            Name = "edge jump",
+            Flag = "town_edge_jump",
+            Default = Combat.EdgeJump,
+            Callback = function(value)
+                Combat.EdgeJump = value
+            end,
+        })
+
+        MoveSection:Label({ Name = "auto-jumps right as you run off a ledge / floor edge" })
+
+        MoveSection:Toggle({
+            Name = "jump bug",
+            Flag = "town_jump_bug",
+            Default = Combat.JumpBug,
+            Callback = function(value)
+                Combat.JumpBug = value
+                if not value then
+                    Combat.jumpBugState = nil
+                end
+            end,
+        })
+
+        MoveSection:Label({ Name = "jumps on the landing frame and keeps air momentum" })
+
+        MoveSection:Toggle({
+            Name = "slow walk",
+            Flag = "town_slow_walk",
+            Default = Combat.SlowWalk,
+            Callback = function(value)
+                Combat.SlowWalk = value
+            end,
+        })
+
+        MoveSection:Slider({
+            Name = "slow walk speed",
+            Flag = "town_slow_walk_speed",
+            Min = 10,
+            Max = 100,
+            Default = Combat.SlowWalkPercent,
+            Step = 1,
+            Suffix = "%",
+            Callback = function(value)
+                Combat.SlowWalkPercent = value
+            end,
+        })
+
+        MoveSection:Label({ Name = "slow walk key (hold; works with toggle off)" }):Keybind({
+            Name = "slow walk key",
+            Flag = "town_slow_walk_key",
+            Default = Enum.KeyCode.C,
+            Mode = "Hold",
+            ShowInList = true,
+            Callback = function()
+                Hud.refreshBinds()
+            end,
+        })
+
+        MoveSection:Label({ Name = "limits grounded movement to the % of current WalkSpeed" })
+
+        MoveSection:Toggle({
+            Name = "fast ladder climbing",
+            Flag = "town_fast_ladder",
+            Default = Combat.FastLadder,
+            Callback = function(value)
+                Combat.FastLadder = value
+            end,
+        })
+
+        MoveSection:Slider({
+            Name = "ladder climb speed",
+            Flag = "town_fast_ladder_speed",
+            Min = 10,
+            Max = 100,
+            Default = Combat.FastLadderSpeed,
+            Step = 1,
+            Suffix = " st/s",
+            Callback = function(value)
+                Combat.FastLadderSpeed = value
+            end,
+        })
+
+        MoveSection:Label({ Name = "boosts W / Space up and S down while climbing trusses" })
 
         MoveSection:Toggle({
             Name = "bhop velocity",
@@ -18053,9 +19451,7 @@ local function townSettingsTail()
                 if not value then
                     if Combat.SelfBacktrackLagging then
                         Combat.SelfBacktrackLagging = false
-                        pcall(function()
-                            game:GetService("NetworkClient"):SetOutgoingKBPSLimit(0)
-                        end)
+                        Combat.applyLagThrottle()
                     end
                     Combat.SelfBacktrackSaved = nil
                     Combat.SelfBacktrackChar = nil
@@ -18095,6 +19491,47 @@ local function townSettingsTail()
         MoveSection:Label({ Name = "auto fakelag when strafing around a corner" })
         MoveSection:Label({ Name = "lag = how long outgoing packets are throttled" })
         MoveSection:Label({ Name = "no snap: you keep your local peek position" })
+
+        MoveSection:Toggle({
+            Name = "fake lag",
+            Flag = "town_fake_lag",
+            Default = Combat.FakeLag,
+            Callback = function(value)
+                Combat.FakeLag = value
+                if not value then
+                    Combat.resetFakeLag()
+                end
+            end,
+        })
+
+        MoveSection:Slider({
+            Name = "fake lag ms",
+            Flag = "town_fake_lag_ms",
+            Min = 50,
+            Max = 2000,
+            Default = Combat.FakeLagDelay,
+            Step = 10,
+            Suffix = "ms",
+            Callback = function(value)
+                Combat.FakeLagDelay = value
+            end,
+        })
+
+        MoveSection:Slider({
+            Name = "fake lag flush",
+            Flag = "town_fake_lag_flush",
+            Min = 20,
+            Max = 500,
+            Default = Combat.FakeLagFlush,
+            Step = 10,
+            Suffix = "ms",
+            Callback = function(value)
+                Combat.FakeLagFlush = value
+            end,
+        })
+
+        MoveSection:Label({ Name = "fake lag: throttles outgoing packets, then flushes" })
+        MoveSection:Label({ Name = "stacks on self backtrack; ghost marks your lag anchor" })
 
         -- Firing / hit / kill sounds (moved from the Visuals page to Misc).
         local soundChoices = Visuals.SoundChoices or { "Off", "Neverlose", "Gamesense", "Fatality" }
