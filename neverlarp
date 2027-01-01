@@ -8369,6 +8369,7 @@ WallCheck = false,
 VisCheck = true,
 StatusFlags = true,
 TeamCheck = true,
+PartyCheck = true,
 MaxDistance = 500,
 TextSize = 14,
 EspLook = "Vergil",
@@ -8614,6 +8615,7 @@ end
 return false
 end
 local TeamCache = {}
+local PartyCache = {}
 local populatedTeams, populatedStamp = 0, 0
 local function countPopulatedTeams()
 local populated = 0
@@ -8670,6 +8672,61 @@ local mine, mineTrusted = getTeamName(LocalPlayer)
 local theirs, theirsTrusted = getTeamName(plr)
 if mineTrusted and theirsTrusted and mine and theirs and mine ~= "" and theirs ~= "" then
 return mine:lower() == theirs:lower()
+end
+return false
+end
+local PARTY_ATTRS = {
+"OgSquad", "OgSquadId", "Squad", "SquadId",
+"OgParty", "OgPartyId", "Party", "PartyId",
+"OgGroup", "GroupId", "LobbyId",
+}
+local function normalizePartyValue(v)
+if type(v) == "string" then
+local s = string.lower(v)
+if s ~= "" and s ~= "none" and s ~= "false" and s ~= "0" then
+return "s:" .. s
+end
+elseif type(v) == "number" then
+if v == v and v ~= 0 then
+return "n:" .. tostring(v)
+end
+end
+return nil
+end
+local function getPartyVals(plr, now)
+local rec = PartyCache[plr]
+if rec and now - rec.t < 0.5 then
+return rec.vals
+end
+rec = { t = now, vals = {} }
+for _, attr in ipairs(PARTY_ATTRS) do
+local ok, v = pcall(function()
+return plr:GetAttribute(attr)
+end)
+if ok then
+local norm = normalizePartyValue(v)
+if norm then
+rec.vals[attr] = norm
+end
+end
+end
+PartyCache[plr] = rec
+return rec.vals
+end
+local function sameParty(plr)
+if not plr or plr == LocalPlayer then
+return false
+end
+local now = os.clock()
+local mine = getPartyVals(LocalPlayer, now)
+if next(mine) == nil then
+return false
+end
+local theirs = getPartyVals(plr, now)
+for attr, val in pairs(mine) do
+if theirs[attr] == val then
+return true
+end
 end
 return false
 end
@@ -9514,6 +9571,7 @@ local char, hum = getCharacter(plr)
 local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
 local allowed = char ~= nil and hum ~= nil and root ~= nil
 and not (Visuals.TeamCheck and sameTeam(plr))
+and not (Visuals.PartyCheck and sameParty(plr))
 local dist = math.huge
 if allowed then
 dist = (root.Position - Camera.CFrame.Position).Magnitude
@@ -9777,6 +9835,9 @@ end)
 toggle(EspSection, "team check", "nl_esp_team", Visuals.TeamCheck, function(v)
 Visuals.TeamCheck = v
 end)
+toggle(EspSection, "party check", "nl_esp_party", Visuals.PartyCheck, function(v)
+Visuals.PartyCheck = v
+end, "hide squad / party members from ESP")
 slider(EspSection, "max distance", "nl_esp_distance_max", 50, 2000, Visuals.MaxDistance, 1, " studs", function(v)
 Visuals.MaxDistance = v
 for _, entry in pairs(ESP_Entries) do
@@ -10534,6 +10595,72 @@ end
 end
 return nil
 end
+local function scanInventoryItems(callback)
+local inv = findLocalInventory()
+if not inv or type(callback) ~= "function" then
+return false
+end
+local seen = {}
+local function handle(item, ctx)
+if type(item) ~= "table" or seen[item] then
+return
+end
+seen[item] = true
+if type(item.def) == "string" then
+callback(item, ctx)
+end
+end
+local ok = pcall(function()
+if InfoInv and type(InfoInv.eachRoot) == "function" and type(InfoInv.walk) == "function" then
+InfoInv.eachRoot({ inv = inv }, function(rootItem, ctx)
+InfoInv.walk(rootItem, handle, ctx)
+end)
+else
+local function walk(v, depth)
+if type(v) ~= "table" or depth > 8 or seen[v] then
+return
+end
+seen[v] = true
+if type(v.def) == "string" then
+callback(v)
+end
+for _, child in pairs(v) do
+if type(child) == "table" then
+walk(child, depth + 1)
+end
+end
+end
+walk(inv, 0)
+end
+end)
+return ok
+end
+local KEYCARD_DEFS = {
+card_blue = "blue",
+card_green = "green",
+card_red = "red",
+}
+local function getKeycardCounts()
+local counts = {
+blue = { count = 0, uses = 0 },
+green = { count = 0, uses = 0 },
+red = { count = 0, uses = 0 },
+}
+scanInventoryItems(function(item)
+local word = KEYCARD_DEFS[string.lower(tostring(item.def or ""))]
+if not word then
+return
+end
+local rec = counts[word]
+rec.count += 1
+local uses = tonumber(item.n)
+if uses == nil then
+uses = 10
+end
+rec.uses += math.max(0, uses)
+end)
+return counts
+end
 local infoLastScan = 0
 local infoLastKey = nil
 local infoLinesCache = {}
@@ -10710,6 +10837,12 @@ local teamName = plr.Team and plr.Team.Name
 if teamName and teamName ~= "" then
 push("Team: " .. teamName, false)
 end
+if sameParty(plr) then
+push("Party: same squad", false, Color3.fromRGB(120, 255, 150))
+end
+if sameTeam(plr) and not (teamName and teamName ~= "") then
+push("Team check: same team", false, Color3.fromRGB(120, 255, 150))
+end
 end
 if dist then
 push(string.format("Distance: %d studs", math.floor(dist + 0.5)), false)
@@ -10785,6 +10918,7 @@ Library:CreateSettingsPage(Window, Watermark, Hotkeys)
 Hotkeys:SetVisibility(true)
 Library:Connect(Players.PlayerRemoving, function(plr)
 TeamCache[plr] = nil
+PartyCache[plr] = nil
 removeESP(plr)
 end)
 local stopped = false
@@ -10876,6 +11010,7 @@ for k in pairs(AI_ModelSet) do
 AI_ModelSet[k] = nil
 end
 TeamCache = {}
+PartyCache = {}
 if infoConnChanged then pcall(function() infoConnChanged:Disconnect() end) end
 if infoConnEnded then pcall(function() infoConnEnded:Disconnect() end) end
 pcall(function() infoGui:Destroy() end)
@@ -10898,6 +11033,11 @@ ClearESP = clearESP,
 ClearAI = clearAI,
 Update = updateESP,
 Cleanup = cleanupFeatures,
+SameTeam = sameTeam,
+SameParty = sameParty,
+FindLocalInventory = findLocalInventory,
+ScanInventoryItems = scanInventoryItems,
+GetKeycardCounts = getKeycardCounts,
 LoadUiPosition = loadUiPosition,
 SaveUiPosition = saveUiPosition,
 Hotkeys = Hotkeys,
@@ -10998,6 +11138,10 @@ MaxDistance = 600,
 VisCheck = false,
 Targets = "AI + Players",
 Part = "Head",
+}
+local Friendly = {
+TeamCheck = true,
+PartyCheck = true,
 }
 local TrigCtl = { downUntil = 0, down = false, acquireAt = nil }
 local rawMousePress = sharedEnv.mouse1press or (type(mouse1press) == "function" and mouse1press or nil)
@@ -11263,11 +11407,15 @@ end
 if includePlayers then
 for _, plr in ipairs(Players:GetPlayers()) do
 if plr ~= LocalPlayer then
+local friendly = (Friendly.TeamCheck and type(NL.SameTeam) == "function" and NL.SameTeam(plr))
+or (Friendly.PartyCheck and type(NL.SameParty) == "function" and NL.SameParty(plr))
+if not friendly then
 local char = plr.Character
 local hum = char and char:FindFirstChildOfClass("Humanoid")
 local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
 if hum and root and hum.Health > 0 then
 list[#list + 1] = { char = char, hum = hum, root = root, isAI = false, plr = plr }
+end
 end
 end
 end
@@ -13127,6 +13275,7 @@ local TriggerSection = CombatPage:Section({ Name = "Triggerbot", Side = 1 })
 local SilentSection = CombatPage:Section({ Name = "Silent Aim", Side = 2 })
 local PredSection = CombatPage:Section({ Name = "Prediction", Side = 2 })
 local ManipSection = CombatPage:Section({ Name = "Origin Manip", Side = 2 })
+local FriendlySection = CombatPage:Section({ Name = "Target Checks", Side = 2 })
 toggle(AimSection, "aimbot", "nl_aim_enabled", Aim.Enabled, function(v)
 Aim.Enabled = v
 if not v then
@@ -13264,6 +13413,15 @@ end)
 ManipSection:Label({ Name = "safe mode: real fire origin is never modified (no 267 kick)" })
 ManipSection:Label({ Name = "blocked targets within max range still get a hit attempt" })
 ManipSection:Label({ Name = "no parts / collisions are touched" })
+toggle(FriendlySection, "team check", "nl_combat_team", Friendly.TeamCheck, function(v)
+Friendly.TeamCheck = v == true
+end, "skip same-team players in aimbot, silent aim, triggerbot and anti-aim targeting")
+toggle(FriendlySection, "party check", "nl_combat_party", Friendly.PartyCheck, function(v)
+Friendly.PartyCheck = v == true
+end, "skip squad / party members (OgSquad etc.) in aimbot, silent aim, triggerbot and anti-aim targeting")
+FriendlySection:Label({ Name = "team check: ignores same-team players" })
+FriendlySection:Label({ Name = "party check: ignores your squad / party members" })
+FriendlySection:Label({ Name = "applies to aimbot, silent aim, triggerbot, anti-aim" })
 toggle(AASection, "anti-aim", "nl_aa_enabled", AA.Enabled, function(v)
 AA.Enabled = v
 end, "rotates your replicated character model to a fake orientation")
@@ -13531,6 +13689,7 @@ Pred = Pred,
 Trigger = Trigger,
 Manip = Manip,
 AntiAim = AA,
+Friendly = Friendly,
 Tracers = Tracers,
 Stats = Stats,
 AimCtl = AimCtl,
@@ -16374,6 +16533,7 @@ local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 local sharedEnv = (getgenv and getgenv()) or _G
 local NL = sharedEnv.__Neverlarp
 if type(NL) ~= "table" or not NL.Library then
@@ -16424,15 +16584,75 @@ Distance = true,
 MaxDistance = 500,
 Color = Color3.fromRGB(235, 120, 120),
 }
+local Keyrooms = {
+Enabled = true,
+Names = true,
+Distance = true,
+MaxDistance = 900,
+HideOpened = false,
+Color = Color3.fromRGB(255, 210, 90),
+}
+local Keyfinder = {
+Enabled = true,
+WorldCards = true,
+Panel = true,
+Names = true,
+Distance = true,
+MaxDistance = 1000,
+Color = Color3.fromRGB(120, 220, 255),
+}
+local KeycardView = {
+Enabled = true,
+Names = true,
+Distance = true,
+MaxDistance = 1000,
+Color = Color3.fromRGB(120, 220, 255),
+ShowRarity = false,
+UseRarityColors = false,
+}
+local CARDS = {
+blue = {
+key = "card_blue", roomLabel = "BLUE KEY ROOM", cardLabel = "BLUE KEYCARD",
+color = Color3.fromRGB(70, 150, 255), rgb = { 34 / 255, 92 / 255, 176 / 255 },
+},
+green = {
+key = "card_green", roomLabel = "GREEN KEY ROOM", cardLabel = "GREEN KEYCARD",
+color = Color3.fromRGB(80, 225, 120), rgb = { 40 / 255, 128 / 255, 66 / 255 },
+},
+red = {
+key = "card_red", roomLabel = "RED KEY ROOM", cardLabel = "RED KEYCARD",
+color = Color3.fromRGB(255, 85, 85), rgb = { 172 / 255, 34 / 255, 36 / 255 },
+},
+}
+local CARD_ORDER = { "blue", "green", "red" }
+local CARD_BY_KEY = {
+card_blue = "blue",
+card_green = "green",
+card_red = "red",
+}
 local Tags = {}
 local ItemSet = {}
 local LootSet = {}
 local CorpseSet = {}
+local KeycardSet = {}
+local KeyroomSet = {}
 local stopped = false
 local lastError = nil
 local lastItemRefresh = 0
 local lastLootRefresh = 0
 local lastCorpseRefresh = 0
+local lastKeyroomRefresh = 0
+local lastKeyInvRefresh = 0
+local keyInvCounts = {
+blue = { count = 0, uses = 0 },
+green = { count = 0, uses = 0 },
+red = { count = 0, uses = 0 },
+}
+local keyfinderGui = nil
+local keyfinderLabels = {}
+local keyfinderSub = nil
+local keyfinderDrag = { active = false, ox = 0, oy = 0 }
+local keyfinderPanelPos = { X = 300, Y = 120 }
 local lastRender = 0
 local VALUE_BY_KEY = {
 val_film = 8000, val_multitool = 10000, val_silver = 14000, val_medals = 18000,
@@ -16829,17 +17049,32 @@ return
 end
 lastItemRefresh = now
 table.clear(ItemSet)
+table.clear(KeycardSet)
+local function addItem(c)
+local info = classifyItem(c)
+ItemSet[c] = info
+local word = info.key and CARD_BY_KEY[info.key]
+if word then
+local card = CARDS[word]
+KeycardSet[c] = {
+name = card.cardLabel,
+key = info.key,
+colorKey = word,
+color = card.color,
+}
+end
+end
 local drops = Workspace:FindFirstChild("OgDrops")
 if drops then
 for _, c in ipairs(drops:GetChildren()) do
 if c:IsA("Model") or c:IsA("BasePart") then
-ItemSet[c] = classifyItem(c)
+addItem(c)
 end
 end
 end
 for _, c in ipairs(Workspace:GetChildren()) do
 if c:IsA("Tool") then
-ItemSet[c] = classifyItem(c)
+addItem(c)
 end
 end
 end
@@ -16895,6 +17130,491 @@ for _, inst in ipairs(tagged) do
 if isInWorkspace(inst) then
 CorpseSet[inst] = { name = corpseDisplayName(inst) }
 end
+end
+end
+end
+local function cardWordFromText(text)
+if type(text) ~= "string" then
+return nil
+end
+local l = string.lower(text)
+if l == "" then
+return nil
+end
+local hasContext = string.find(l, "card", 1, true) or string.find(l, "key", 1, true)
+or string.find(l, "room", 1, true) or string.find(l, "door", 1, true)
+or string.find(l, "reader", 1, true) or string.find(l, "lock", 1, true)
+for _, w in ipairs(CARD_ORDER) do
+if l == w then
+return w
+end
+if string.find(l, "card_" .. w, 1, true)
+or string.find(l, w .. "card", 1, true)
+or string.find(l, w .. "key", 1, true)
+or string.find(l, w .. " card", 1, true)
+or string.find(l, w .. " key", 1, true)
+or string.find(l, w .. " room", 1, true)
+or string.find(l, w .. " door", 1, true)
+or string.find(l, w .. " reader", 1, true) then
+return w
+end
+if hasContext then
+local start = 1
+while true do
+local a, b = string.find(l, w, start, true)
+if not a then
+break
+end
+local before = a > 1 and string.sub(l, a - 1, a - 1) or ""
+local after = b < #l and string.sub(l, b + 1, b + 1) or ""
+if not string.match(before, "%a") and not string.match(after, "%a") then
+return w
+end
+start = b + 1
+end
+end
+end
+return nil
+end
+local function colorWordFromColor(c, allowHue)
+if typeof(c) ~= "Color3" then
+return nil
+end
+local best, bestDist = nil, math.huge
+for word, card in pairs(CARDS) do
+local dr = c.R - card.rgb[1]
+local dg = c.G - card.rgb[2]
+local db = c.B - card.rgb[3]
+local d = dr * dr + dg * dg + db * db
+if d < bestDist then
+bestDist = d
+best = word
+end
+end
+if best and bestDist <= 0.09 then
+return best
+end
+if allowHue then
+local h, s, v = c:ToHSV()
+if s >= 0.35 and v >= 0.2 then
+if h >= 0.52 and h <= 0.75 then
+return "blue"
+elseif h >= 0.25 and h <= 0.45 then
+return "green"
+elseif h <= 0.045 or h >= 0.94 then
+return "red"
+end
+end
+end
+return nil
+end
+local function color3FromValue(value)
+local t = typeof(value)
+if t == "Color3" then
+return value
+end
+if t == "BrickColor" then
+local ok, c = pcall(function()
+return value.Color
+end)
+if ok and typeof(c) == "Color3" then
+return c
+end
+end
+return nil
+end
+local function cardFromAttrs(obj)
+local ok, attrs = pcall(function()
+return obj:GetAttributes()
+end)
+if not ok or type(attrs) ~= "table" then
+return nil
+end
+for name, value in pairs(attrs) do
+local ln = string.lower(tostring(name))
+local relevant = string.find(ln, "card", 1, true) or string.find(ln, "key", 1, true)
+or string.find(ln, "word", 1, true) or string.find(ln, "room", 1, true)
+or string.find(ln, "door", 1, true) or string.find(ln, "color", 1, true)
+or string.find(ln, "colour", 1, true) or string.find(ln, "tint", 1, true)
+or string.find(ln, "requires", 1, true) or string.find(ln, "reader", 1, true)
+if relevant then
+if type(value) == "string" then
+local w = cardWordFromText(value)
+if w then
+return w
+end
+else
+local c = color3FromValue(value)
+if c then
+local w = colorWordFromColor(c, true)
+if w then
+return w
+end
+end
+end
+end
+end
+return nil
+end
+local function cardFromInstance(inst)
+local cur = inst
+for _ = 1, 4 do
+if not cur or cur == Workspace or cur == game then
+break
+end
+local w = cardFromAttrs(cur) or cardWordFromText(cur.Name)
+if w then
+return w
+end
+cur = cur.Parent
+end
+if inst:IsA("BasePart") then
+local selfColor = colorWordFromColor(inst.Color, true)
+if selfColor then
+return selfColor
+end
+end
+local scanned = 0
+for _, d in ipairs(inst:GetDescendants()) do
+scanned += 1
+if scanned > 140 then
+break
+end
+local w = cardFromAttrs(d)
+if w then
+return w
+end
+local nm = string.lower(d.Name)
+local nameContext = string.find(nm, "card", 1, true) or string.find(nm, "key", 1, true)
+or string.find(nm, "reader", 1, true) or string.find(nm, "pad", 1, true)
+or string.find(nm, "light", 1, true) or string.find(nm, "lamp", 1, true)
+or string.find(nm, "button", 1, true) or string.find(nm, "panel", 1, true)
+or string.find(nm, "sign", 1, true) or string.find(nm, "screen", 1, true)
+or string.find(nm, "door", 1, true) or string.find(nm, "room", 1, true)
+or string.find(nm, "leaf", 1, true)
+if nameContext or d:IsA("Model") or d:IsA("Folder") then
+w = cardWordFromText(d.Name)
+if w then
+return w
+end
+end
+if d:IsA("BasePart") then
+w = colorWordFromColor(d.Color, nameContext == true)
+if w then
+return w
+end
+elseif d:IsA("ProximityPrompt") then
+w = cardWordFromText(tostring(d.ObjectText or "") .. " " .. tostring(d.ActionText or ""))
+if w then
+return w
+end
+elseif d:IsA("TextLabel") or d:IsA("TextButton") then
+w = cardWordFromText(d.Text)
+if w then
+return w
+end
+elseif d:IsA("StringValue") then
+w = cardWordFromText(d.Value)
+if w then
+return w
+end
+end
+end
+return nil
+end
+local function doorOpened(inst)
+local v = inst:GetAttribute("Opened")
+if (type(v) == "number" and v > 0) or v == true then
+return true
+end
+if inst:GetAttribute("Open") == true or inst:GetAttribute("IsOpen") == true then
+return true
+end
+local locked = inst:GetAttribute("Locked")
+if locked == false then
+return true
+end
+return false
+end
+local function keyroomAdornee(inst)
+if inst:IsA("BasePart") then
+return inst
+end
+local leaf = inst:FindFirstChild("Leaf", true)
+if leaf and leaf:IsA("BasePart") then
+return leaf
+end
+local reader = inst:FindFirstChild("Reader", true)
+if reader and reader:IsA("BasePart") then
+return reader
+end
+local primary = inst.PrimaryPart
+if primary and primary:IsA("BasePart") then
+return primary
+end
+return resolveAdornee(inst)
+end
+local function refreshKeyrooms(now)
+if now - lastKeyroomRefresh < 0.5 then
+return
+end
+lastKeyroomRefresh = now
+table.clear(KeyroomSet)
+local doors, readers = {}, {}
+for _, tag in ipairs({ "OgCardDoor", "OgCardReader" }) do
+local ok, tagged = pcall(function()
+return CollectionService:GetTagged(tag)
+end)
+if ok and type(tagged) == "table" then
+for _, inst in ipairs(tagged) do
+if isInWorkspace(inst) then
+if tag == "OgCardDoor" then
+doors[#doors + 1] = inst
+else
+readers[#readers + 1] = inst
+end
+end
+end
+end
+end
+if #doors == 0 and #readers == 0 then
+return
+end
+local entries = {}
+local function addEntry(inst, kind)
+local adornee = keyroomAdornee(inst)
+if not (adornee and adornee.Parent) then
+return
+end
+entries[#entries + 1] = {
+inst = inst,
+kind = kind,
+adornee = adornee,
+pos = adornee.Position,
+word = cardFromInstance(inst),
+opened = doorOpened(inst),
+}
+end
+for _, door in ipairs(doors) do
+addEntry(door, "door")
+end
+for _, reader in ipairs(readers) do
+local insideDoor = false
+for _, door in ipairs(doors) do
+if reader == door or reader:IsDescendantOf(door) then
+insideDoor = true
+break
+end
+end
+if not insideDoor then
+addEntry(reader, "reader")
+end
+end
+for _, e in ipairs(entries) do
+if not e.word then
+local bestDist, bestWord = 18, nil
+for _, o in ipairs(entries) do
+if o ~= e and o.word then
+local d = (o.pos - e.pos).Magnitude
+if d < bestDist then
+bestDist = d
+bestWord = o.word
+end
+end
+end
+e.word = bestWord
+end
+end
+for _, e in ipairs(entries) do
+local card = e.word and CARDS[e.word] or nil
+local label = card and card.roomLabel or "KEY ROOM"
+if e.opened then
+label = label .. " [OPEN]"
+end
+KeyroomSet[e.inst] = {
+name = label,
+colorKey = e.word,
+color = card and card.color or nil,
+opened = e.opened,
+adornee = e.adornee,
+pos = e.pos,
+}
+end
+end
+local function refreshKeyInventory(now)
+if now - lastKeyInvRefresh < 0.25 then
+return
+end
+lastKeyInvRefresh = now
+local fn = NL.GetKeycardCounts
+if type(fn) ~= "function" then
+return
+end
+local ok, res = pcall(fn)
+if not ok or type(res) ~= "table" then
+return
+end
+for _, word in ipairs(CARD_ORDER) do
+local r = res[word]
+local dst = keyInvCounts[word]
+dst.count = type(r) == "table" and (tonumber(r.count) or 0) or 0
+dst.uses = type(r) == "table" and (tonumber(r.uses) or 0) or 0
+end
+end
+local function getWorldGuiParent()
+local ok, hui = pcall(function()
+return gethui and gethui()
+end)
+if ok and hui then
+return hui
+end
+return game:GetService("CoreGui")
+end
+local function createKeyfinderPanel()
+local sx, sy = nil, nil
+if type(NL.LoadUiPosition) == "function" then
+local ok, x, y = pcall(NL.LoadUiPosition, "keyfinder")
+if ok and x and y then
+sx, sy = x, y
+end
+end
+if sx and sy then
+keyfinderPanelPos.X, keyfinderPanelPos.Y = sx, sy
+end
+local gui = Instance.new("ScreenGui")
+gui.Name = "neverlarp_Keyfinder"
+gui.IgnoreGuiInset = true
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 14
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Enabled = false
+gui.Parent = getWorldGuiParent()
+local root = Instance.new("Frame")
+root.Name = "Keyfinder"
+root.BackgroundColor3 = Color3.fromRGB(14, 15, 19)
+root.BackgroundTransparency = 0.08
+root.BorderSizePixel = 0
+root.Position = UDim2.fromOffset(keyfinderPanelPos.X, keyfinderPanelPos.Y)
+root.Size = UDim2.fromOffset(340, 104)
+root.Active = true
+root.Parent = gui
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 4)
+corner.Parent = root
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(96, 98, 108)
+stroke.Thickness = 1.5
+stroke.Transparency = 0.15
+stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+stroke.Parent = root
+local title = Instance.new("TextLabel")
+title.BackgroundTransparency = 1
+title.Position = UDim2.fromOffset(12, 7)
+title.Size = UDim2.new(1, -24, 0, 18)
+title.Font = Enum.Font.Code
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextColor3 = Color3.fromRGB(238, 240, 244)
+title.Text = "KEYFINDER"
+title.Parent = root
+local sub = Instance.new("TextLabel")
+sub.BackgroundTransparency = 1
+sub.Position = UDim2.fromOffset(12, 25)
+sub.Size = UDim2.new(1, -24, 0, 14)
+sub.Font = Enum.Font.Code
+sub.TextSize = 11
+sub.TextXAlignment = Enum.TextXAlignment.Left
+sub.TextColor3 = Color3.fromRGB(150, 154, 168)
+sub.Text = "carried  ·  nearest room (studs)  ·  ground 0"
+sub.Parent = root
+keyfinderSub = sub
+keyfinderLabels = {}
+for i, word in ipairs(CARD_ORDER) do
+local lbl = Instance.new("TextLabel")
+lbl.BackgroundTransparency = 1
+lbl.Position = UDim2.fromOffset(12, 42 + (i - 1) * 18)
+lbl.Size = UDim2.new(1, -24, 0, 16)
+lbl.Font = Enum.Font.Code
+lbl.TextSize = 13
+lbl.TextXAlignment = Enum.TextXAlignment.Left
+lbl.TextColor3 = CARDS[word].color
+lbl.Text = string.upper(word) .. "  --"
+lbl.Parent = root
+keyfinderLabels[word] = lbl
+end
+root.InputBegan:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+keyfinderDrag.active = true
+keyfinderDrag.ox = input.Position.X - root.AbsolutePosition.X
+keyfinderDrag.oy = input.Position.Y - root.AbsolutePosition.Y
+end
+end)
+Library:Connect(UserInputService.InputChanged, function(input)
+if keyfinderDrag.active and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+local x = math.max(0, input.Position.X - keyfinderDrag.ox)
+local y = math.max(0, input.Position.Y - keyfinderDrag.oy)
+keyfinderPanelPos.X, keyfinderPanelPos.Y = x, y
+root.Position = UDim2.fromOffset(x, y)
+end
+end)
+Library:Connect(UserInputService.InputEnded, function(input)
+if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+if keyfinderDrag.active and type(NL.SaveUiPosition) == "function" then
+pcall(NL.SaveUiPosition, "keyfinder", keyfinderPanelPos.X, keyfinderPanelPos.Y)
+end
+keyfinderDrag.active = false
+end
+end)
+keyfinderGui = gui
+end
+local function updateKeyfinderPanel(camPos)
+if not keyfinderGui then
+return
+end
+local show = (not stopped) and Keyfinder.Enabled == true and Keyfinder.Panel == true
+if keyfinderGui.Enabled ~= show then
+keyfinderGui.Enabled = show
+end
+if not show then
+return
+end
+local nearest = { blue = nil, green = nil, red = nil }
+for _, info in pairs(KeyroomSet) do
+if not info.opened and info.pos then
+local word = info.colorKey
+local d = (info.pos - camPos).Magnitude
+if word and CARDS[word] then
+if not nearest[word] or d < nearest[word] then
+nearest[word] = d
+end
+end
+end
+end
+for _, word in ipairs(CARD_ORDER) do
+local lbl = keyfinderLabels[word]
+if lbl then
+local cnt = keyInvCounts[word]
+local carried
+if cnt and cnt.count > 0 then
+carried = string.format("x%d (%d uses)", cnt.count, math.floor(cnt.uses + 0.5))
+else
+carried = "none"
+end
+local roomText = nearest[word] and (tostring(math.floor(nearest[word] + 0.5)) .. " studs") or "--"
+local text = string.format("%-5s  %-13s  room %s", string.upper(word), carried, roomText)
+if lbl.Text ~= text then
+lbl.Text = text
+end
+end
+end
+if keyfinderSub then
+local ground = 0
+for _ in pairs(KeycardSet) do
+ground += 1
+end
+local text = string.format("carried  ·  nearest room (studs)  ·  ground %d", ground)
+if keyfinderSub.Text ~= text then
+keyfinderSub.Text = text
 end
 end
 end
@@ -16991,6 +17711,9 @@ rec.gui.Enabled = true
 end
 end
 local function passesFilters(cfg, info)
+if cfg.HideOpened and info.opened then
+return false
+end
 local filter = cfg.RarityFilter
 if type(filter) == "table" and #filter > 0 and info.rarity then
 local allowed = false
@@ -17024,12 +17747,12 @@ if type(info) ~= "table" then
 info = { name = tostring(info) }
 end
 if passesFilters(cfg, info) then
-local adornee = resolveAdornee(inst)
+local adornee = info.adornee or resolveAdornee(inst)
 if adornee and adornee.Parent then
-local pos = worldPosOf(inst) or adornee.Position
+local pos = info.pos or worldPosOf(inst) or adornee.Position
 local dist = (pos - camPos).Magnitude
 if dist <= cfg.MaxDistance then
-local color = cfg.Color
+local color = info.color or cfg.Color
 if cfg.UseRarityColors ~= false and info.rarity and Rarity[info.rarity] then
 color = Rarity[info.rarity].color
 end
@@ -17053,6 +17776,8 @@ end
 refreshItems(now)
 refreshLoot(now)
 refreshCorpses(now)
+refreshKeyrooms(now)
+refreshKeyInventory(now)
 if now - lastRender < 0.1 then
 return
 end
@@ -17062,6 +17787,14 @@ local used = {}
 updateBucket(ItemSet, "item", Items, 1.6, used, camPos)
 updateBucket(LootSet, "loot", Loot, 2.0, used, camPos)
 updateBucket(CorpseSet, "corpse", Corpses, 1.4, used, camPos)
+KeycardView.Enabled = Keyfinder.Enabled == true and Keyfinder.WorldCards == true
+KeycardView.Names = Keyfinder.Names
+KeycardView.Distance = Keyfinder.Distance
+KeycardView.MaxDistance = Keyfinder.MaxDistance
+KeycardView.Color = Keyfinder.Color
+updateBucket(KeycardSet, "keycard", KeycardView, 1.9, used, camPos)
+updateBucket(KeyroomSet, "keyroom", Keyrooms, 2.4, used, camPos)
+updateKeyfinderPanel(camPos)
 for inst, rec in pairs(Tags) do
 if not used[inst] then
 if rec.gui.Enabled then
@@ -17195,6 +17928,62 @@ colorOption(CorpseSection, "corpse color", "nl_corpse_color", Corpses.Color, fun
 Corpses.Color = c
 end)
 CorpseSection:Label({ Name = "tracks CollectionService 'OgCorpse' bodies" })
+local KeySection = VisualsPage:Section({ Name = "Keyrooms & Keyfinder", Side = 2 })
+toggle(KeySection, "keyrooms esp", "nl_keyrooms_enabled", Keyrooms.Enabled, function(v)
+Keyrooms.Enabled = v == true
+if not v then
+clearBucket("keyroom")
+end
+end, "shows card-locked rooms / readers tagged OgCardDoor / OgCardReader")
+toggle(KeySection, "keyroom names", "nl_keyrooms_names", Keyrooms.Names, function(v)
+Keyrooms.Names = v == true
+end)
+toggle(KeySection, "keyroom distance", "nl_keyrooms_distance", Keyrooms.Distance, function(v)
+Keyrooms.Distance = v == true
+end)
+slider(KeySection, "keyroom max distance", "nl_keyrooms_maxdist", 50, 2000, Keyrooms.MaxDistance, 1, " studs", function(v)
+Keyrooms.MaxDistance = v
+end)
+toggle(KeySection, "hide opened keyrooms", "nl_keyrooms_hide_opened", Keyrooms.HideOpened, function(v)
+Keyrooms.HideOpened = v == true
+end, "hide card rooms after their door has been opened")
+colorOption(KeySection, "unknown keyroom color", "nl_keyrooms_color", Keyrooms.Color, function(c)
+Keyrooms.Color = c
+end)
+toggle(KeySection, "keyfinder", "nl_keyfinder_enabled", Keyfinder.Enabled, function(v)
+Keyfinder.Enabled = v == true
+if not v then
+clearBucket("keycard")
+end
+end, "world keycard ESP + carried keycard / nearest room panel")
+toggle(KeySection, "keyfinder world cards", "nl_keyfinder_world", Keyfinder.WorldCards, function(v)
+Keyfinder.WorldCards = v == true
+if not v then
+clearBucket("keycard")
+end
+end, "highlight loose keycards on the ground (blue / green / red)")
+toggle(KeySection, "keyfinder names", "nl_keyfinder_names", Keyfinder.Names, function(v)
+Keyfinder.Names = v == true
+end)
+toggle(KeySection, "keyfinder distance", "nl_keyfinder_distance", Keyfinder.Distance, function(v)
+Keyfinder.Distance = v == true
+end)
+slider(KeySection, "keyfinder max distance", "nl_keyfinder_maxdist", 50, 2000, Keyfinder.MaxDistance, 1, " studs", function(v)
+Keyfinder.MaxDistance = v
+end)
+colorOption(KeySection, "keyfinder fallback color", "nl_keyfinder_color", Keyfinder.Color, function(c)
+Keyfinder.Color = c
+end)
+toggle(KeySection, "keyfinder panel", "nl_keyfinder_panel", Keyfinder.Panel, function(v)
+Keyfinder.Panel = v == true
+if keyfinderGui then
+keyfinderGui.Enabled = Keyfinder.Panel == true and Keyfinder.Enabled == true
+end
+end, "draggable panel with carried keycards, uses and nearest locked room")
+KeySection:Label({ Name = "keyrooms = OgCardDoor / OgCardReader with blue / green / red labels" })
+KeySection:Label({ Name = "keyfinder = loose keycards + carried counts / uses + nearest room" })
+KeySection:Label({ Name = "opened doors are detected from the Opened attribute" })
+createKeyfinderPanel()
 Library:Connect(RunService.RenderStepped, function()
 local ok, err = pcall(updateWorldESP, os.clock())
 if not ok then
@@ -17210,6 +17999,17 @@ table.clear(Tags)
 table.clear(ItemSet)
 table.clear(LootSet)
 table.clear(CorpseSet)
+table.clear(KeycardSet)
+table.clear(KeyroomSet)
+if keyfinderGui then
+pcall(function()
+keyfinderGui:Destroy()
+end)
+keyfinderGui = nil
+end
+keyfinderLabels = {}
+keyfinderSub = nil
+keyfinderDrag.active = false
 end
 local baseUnload = Library.Unload
 Library.Unload = function(self, ...)
@@ -17220,15 +18020,21 @@ NL.WorldESP = {
 Items = Items,
 Loot = Loot,
 Corpses = Corpses,
+Keyrooms = Keyrooms,
+Keyfinder = Keyfinder,
+KeycardView = KeycardView,
 Rarity = Rarity,
 RarityOrder = RARITY_ORDER,
 Tags = Tags,
 ItemSet = ItemSet,
 LootSet = LootSet,
 CorpseSet = CorpseSet,
+KeycardSet = KeycardSet,
+KeyroomSet = KeyroomSet,
+Cards = CARDS,
 Cleanup = cleanupWorldESP,
 Refresh = function()
-lastItemRefresh, lastLootRefresh, lastCorpseRefresh, lastRender = 0, 0, 0, 0
+lastItemRefresh, lastLootRefresh, lastCorpseRefresh, lastKeyroomRefresh, lastKeyInvRefresh, lastRender = 0, 0, 0, 0, 0, 0
 end,
 ClassifyItem = classifyItem,
 ClassifyContainer = classifyContainer,
@@ -21080,6 +21886,8 @@ local BUNDLED_DEFAULTS = {
 ["nl_chams_viewmodel_tex"] = 0,
 ["nl_chams_viewmodel_texmat"] = "Keep",
 ["nl_chams_viewmodel_through"] = false,
+["nl_combat_party"] = true,
+["nl_combat_team"] = true,
 ["nl_corpse_color"] = { ["Color"] = "#eb7878", ["Alpha"] = 1 },
 ["nl_corpse_color_Dropdown"] = "HEX",
 ["nl_corpse_distance"] = false,
@@ -21125,6 +21933,7 @@ local BUNDLED_DEFAULTS = {
 ["nl_esp_name_color"] = { ["Color"] = "#ffffff", ["Alpha"] = 1 },
 ["nl_esp_name_color_Dropdown"] = "HEX",
 ["nl_esp_names"] = false,
+["nl_esp_party"] = true,
 ["nl_esp_preview"] = false,
 ["nl_esp_rainbow"] = false,
 ["nl_esp_rainbow_speed"] = 0.35,
@@ -21152,6 +21961,21 @@ local BUNDLED_DEFAULTS = {
 ["nl_extract_maxdist"] = 800,
 ["nl_inf_arm_stamina"] = false,
 ["nl_inf_stamina"] = false,
+["nl_keyfinder_color"] = { ["Color"] = "#78dcff", ["Alpha"] = 1 },
+["nl_keyfinder_color_Dropdown"] = "HEX",
+["nl_keyfinder_distance"] = true,
+["nl_keyfinder_enabled"] = false,
+["nl_keyfinder_maxdist"] = 1000,
+["nl_keyfinder_names"] = true,
+["nl_keyfinder_panel"] = true,
+["nl_keyfinder_world"] = true,
+["nl_keyrooms_color"] = { ["Color"] = "#ffd25a", ["Alpha"] = 1 },
+["nl_keyrooms_color_Dropdown"] = "HEX",
+["nl_keyrooms_distance"] = true,
+["nl_keyrooms_enabled"] = false,
+["nl_keyrooms_hide_opened"] = false,
+["nl_keyrooms_maxdist"] = 900,
+["nl_keyrooms_names"] = true,
 ["nl_item_color"] = { ["Color"] = "#78c8ff", ["Alpha"] = 1 },
 ["nl_item_color_Dropdown"] = "HEX",
 ["nl_item_distance"] = false,
