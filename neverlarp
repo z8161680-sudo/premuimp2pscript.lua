@@ -13209,13 +13209,17 @@ local function wrapAngle(a)
     return (a + math.pi) % (2 * math.pi) - math.pi
 end
 
-local AimCtl = { ppr = 450, lastYaw = nil, lastPitch = nil, lastSentX = 0, lastSentY = 0, lastSentAt = 0 }
+local AimCtl = {
+    ppr = 450, lastYaw = nil, lastPitch = nil,
+    lastSentX = 0, lastSentY = 0, lastSentAt = 0,
+    lastAimAt = nil, targetChar = nil,
+}
 
 -- Learn mouse pixels per radian from the game's own camera response, so the
 -- aimbot stays accurate across sensitivity / scope magnification changes.
 local function calibrateAim(cam)
     local yaw, pitch = lookAngles(cam.CFrame)
-    if AimCtl.lastYaw and os.clock() - AimCtl.lastSentAt < 0.12 then
+    if AimCtl.lastYaw and os.clock() - AimCtl.lastSentAt < 0.08 then
         local obsYaw = wrapAngle(yaw - AimCtl.lastYaw)
         local obsPitch = pitch - AimCtl.lastPitch
         local sentX, sentY = AimCtl.lastSentX, AimCtl.lastSentY
@@ -13238,12 +13242,17 @@ local function updateAimbot(now)
         return
     end
 
+    local dt = AimCtl.lastAimAt and math.clamp(now - AimCtl.lastAimAt, 1 / 240, 0.05) or (1 / 60)
+    AimCtl.lastAimAt = now
+
     calibrateAim(cam)
 
     -- Aimbot / Instant Aim only lock on while enabled AND the aim key is held.
     -- Never auto-lock just because the feature toggle is on.
     if not ((Aim.Enabled or Aim.Instant) and Aim.KeyHeld) then
         AimCtl.lastSentX, AimCtl.lastSentY = 0, 0
+        AimCtl.targetChar = nil
+        AimCtl.lastAimAt = nil
         Stats.aimTarget, Stats.aimPoint = nil, nil
         return
     end
@@ -13259,7 +13268,9 @@ local function updateAimbot(now)
     local look = cam.CFrame.LookVector
     local stats = getWeaponStats()
     -- Clamp the effective aimbot cone and reject targets behind the camera.
-    local bestTarget, bestAngle, bestPoint = nil, math.rad(math.clamp(tonumber(Aim.FOV) or 30, 1, 85)), nil
+    local fovLimit = math.rad(math.clamp(tonumber(Aim.FOV) or 30, 1, 85))
+    local bestTarget, bestAngle, bestPoint = nil, fovLimit, nil
+    local stickyTarget, stickyAngle, stickyPoint = nil, nil, nil
 
     for _, t in ipairs(collectTargets(Aim.Targets)) do
         local part = pickPartForTarget(t, Aim.Part, origin, look)
@@ -13271,21 +13282,35 @@ local function updateAimbot(now)
             if dist > 1 and dist <= Aim.MaxDistance then
                 local dotLook = look:Dot(to / dist)
                 local angle = math.acos(math.clamp(dotLook, -1, 1))
-                if dotLook > 0.05 and angle <= bestAngle then
+                if dotLook > 0.05 and angle <= fovLimit then
                     if (not Aim.VisCheck) or hasLineOfSight(origin, t) then
-                        bestAngle = angle
-                        bestTarget, bestPoint = t, point
+                        if angle <= bestAngle then
+                            bestAngle = angle
+                            bestTarget, bestPoint = t, point
+                        end
+                        if AimCtl.targetChar == t.char then
+                            stickyTarget, stickyAngle, stickyPoint = t, angle, point
+                        end
                     end
                 end
             end
         end
     end
 
+    -- Sticky target: keep the current target while it is still valid and not
+    -- much farther from the crosshair than the closest target (prevents jittery
+    -- frame-to-frame target switching).
+    if stickyTarget and stickyAngle and (not bestTarget or stickyAngle <= bestAngle + math.rad(3.0)) then
+        bestTarget, bestAngle, bestPoint = stickyTarget, stickyAngle, stickyPoint
+    end
+
     if not bestTarget then
         AimCtl.lastSentX, AimCtl.lastSentY = 0, 0
+        AimCtl.targetChar = nil
         Stats.aimTarget, Stats.aimPoint = nil, nil
         return
     end
+    AimCtl.targetChar = bestTarget.char
     Stats.aimTarget = bestTarget
     Stats.aimPoint = bestPoint
 
@@ -13303,17 +13328,38 @@ local function updateAimbot(now)
 
     local smooth = math.clamp(tonumber(Aim.Smoothness) or 5, 1, 20)
     local instant = Aim.Instant == true
-    local alpha = (instant or smooth <= 1) and 1 or (1 / smooth)
-    local ppr = AimCtl.ppr
-    local maxStep = instant and 1e9 or (smooth <= 1 and 500 or 260)
+    local ppr = math.clamp(AimCtl.ppr, 50, 20000)
+    local alpha
+    if instant then
+        alpha = 1
+    else
+        -- Frame-rate independent exponential smoothing (same feel at 60 / 240
+        -- FPS). Smoothness 1..20 maps to a fast..gentle response; only the
+        -- standalone Instant Aim feature snaps in one frame.
+        local rate = 28 / smooth
+        alpha = 1 - math.exp(-rate * dt)
+        alpha = math.clamp(alpha, 0.001, 1)
+    end
+    local maxStep = instant and 6000 or math.max(80, 6000 * dt)
 
     local mx = math.clamp(dyaw * ppr * alpha, -maxStep, maxStep)
     local my = math.clamp(-dpitch * ppr * alpha, -maxStep, maxStep)
 
-    if math.abs(mx) > 0.01 or math.abs(my) > 0.01 then
+    -- Tiny deadzone prevents micro-jitter when already on target.
+    local threshold = instant and 0.02 or 0.08
+    if math.abs(mx) < threshold then
+        mx = 0
+    end
+    if math.abs(my) < threshold then
+        my = 0
+    end
+
+    if math.abs(mx) > 0.001 or math.abs(my) > 0.001 then
         mouseMoveRel(mx, my)
         AimCtl.lastSentX, AimCtl.lastSentY = mx, my
         AimCtl.lastSentAt = now
+    else
+        AimCtl.lastSentX, AimCtl.lastSentY = 0, 0
     end
 end
 
@@ -13554,11 +13600,18 @@ local function makeFovGlowLayers()
     if not DrawingLib then
         return layers
     end
-    local specs = {
-        { addR = 1.5, addT = 1, trans = 0.55 },
-        { addR = 3.5, addT = 2, trans = 0.32 },
-        { addR = 6.5, addT = 3, trans = 0.16 },
-    }
+    -- 8-step graduated halo with smooth quadratic falloff so the glow fades
+    -- softly instead of showing 3 harsh concentric rings.
+    local specs = {}
+    local count = 8
+    for i = 1, count do
+        local t = (i - 1) / (count - 1)
+        specs[i] = {
+            addR = 0.6 + t * 8.4,
+            addT = 0.8 + t * 8.2,
+            trans = math.clamp(0.58 * (1 - t) ^ 1.35 + 0.04, 0, 0.95),
+        }
+    end
     for i, spec in ipairs(specs) do
         local ok, c = pcall(function()
             return DrawingLib.new("Circle")
@@ -16155,10 +16208,10 @@ local function restoreVmTexPart(part, orig, keepLtm)
     end
 end
 
-local function restoreViewmodelTexture(keepLtm)
+local function restoreViewmodelTexture(keepLtm, clear)
     for part, orig in pairs(vmTexSaved) do
         restoreVmTexPart(part, orig, keepLtm)
-        if not part.Parent and orig.sas then
+        if clear ~= false and not part.Parent and orig.sas then
             for _, sa in ipairs(orig.sas) do
                 pcall(function()
                     if sa and sa.Parent == nil then
@@ -16168,7 +16221,9 @@ local function restoreViewmodelTexture(keepLtm)
             end
         end
     end
-    vmTexSaved = {}
+    if clear ~= false then
+        vmTexSaved = {}
+    end
 end
 
 local function ensureVmTexSaved(part)
@@ -16198,7 +16253,7 @@ local function ensureVmTexSaved(part)
         end
     end
     saved = {
-        ltm = part.LocalTransparencyModifier,
+        ltm = (part.LocalTransparencyModifier < 0.95) and part.LocalTransparencyModifier or 0,
         mat = part.Material,
         color = part.Color,
         sas = sas,
@@ -16226,21 +16281,25 @@ local function applyViewmodelTexture()
     local tex = math.clamp(tonumber(Chams.ViewModelTexture) or 0, 0, 1)
     local tp = NL.Misc and type(NL.Misc.IsThirdPerson) == "function" and NL.Misc.IsThirdPerson()
     local aiming = isAiming()
-    -- While scoped / ADS the game hides the first-person viewmodel (LTM = 1)
-    -- and shows the 3D scope/eyepiece instead. Restore everything EXCEPT the
-    -- LTM in that state so we never force the hidden scope model back into the
-    -- camera (which blacked out the scope view). Body chams stay active.
-    if not Chams.ViewModel or aiming or tp or (tex <= 0.001 and not mat) then
+    local active = Chams.ViewModel and not aiming and not tp and (tex > 0.001 or mat ~= nil)
+    -- While scoped / ADS the game hides ViewGun (LTM = 1) and shows the 3D
+    -- scope eyepiece. Temporarily restore original materials but keep the saved
+    -- originals and leave LTM alone so we never force the hidden scope model
+    -- into the camera; when aim/tp ends we reapply chams and restore LTM.
+    if not active then
         if next(vmTexSaved) ~= nil then
-            restoreViewmodelTexture(aiming or tp)
+            local temporary = aiming or tp
+            if temporary then
+                restoreViewmodelTexture(true, false)
+            else
+                restoreViewmodelTexture(false, true)
+            end
         end
         return
     end
     local vg = Workspace:FindFirstChild("OgView") and Workspace.OgView:FindFirstChild("ViewGun")
     if not vg then
-        if next(vmTexSaved) ~= nil then
-            restoreViewmodelTexture(aiming or tp)
-        end
+        restoreViewmodelTexture(false, true)
         return
     end
     -- Restore/drop parts that were removed from ViewGun (weapon switch/rebuild).
@@ -16255,7 +16314,7 @@ local function applyViewmodelTexture()
         for _, part in ipairs(stale) do
             local orig = vmTexSaved[part]
             if orig then
-                restoreVmTexPart(part, orig, aiming or tp)
+                restoreVmTexPart(part, orig, false)
                 if not part.Parent and orig.sas then
                     for _, sa in ipairs(orig.sas) do
                         pcall(function()
@@ -16272,33 +16331,30 @@ local function applyViewmodelTexture()
     local useMat = mat ~= nil
     for _, d in ipairs(vg:GetDescendants()) do
         if d:IsA("BasePart") then
-            -- Respect parts the game already hid (e.g. viewmodel hidden in scope).
-            if d.LocalTransparencyModifier < 0.95 then
-                local saved = ensureVmTexSaved(d)
-                -- SurfaceAppearance overrides Material/Color on MeshParts, so detach
-                -- it while a material override is selected and put it back for Keep.
-                for _, sa in ipairs(saved.sas) do
-                    pcall(function()
-                        if useMat then
-                            if sa.Parent == d then
-                                sa.Parent = nil
-                            end
-                        elseif sa.Parent == nil then
-                            sa.Parent = d
-                        end
-                    end)
-                end
+            local saved = ensureVmTexSaved(d)
+            -- SurfaceAppearance overrides Material/Color on MeshParts, so detach
+            -- it while a material override is selected and put it back for Keep.
+            for _, sa in ipairs(saved.sas) do
                 pcall(function()
-                    d.LocalTransparencyModifier = tex > 0.001 and tex or 0
                     if useMat then
-                        d.Material = mat
-                        d.Color = Chams.ViewModelColor
-                    else
-                        d.Material = saved.mat
-                        d.Color = saved.color
+                        if sa.Parent == d then
+                            sa.Parent = nil
+                        end
+                    elseif sa.Parent == nil then
+                        sa.Parent = d
                     end
                 end)
             end
+            pcall(function()
+                d.LocalTransparencyModifier = tex > 0.001 and tex or 0
+                if useMat then
+                    d.Material = mat
+                    d.Color = Chams.ViewModelColor
+                else
+                    d.Material = saved.mat
+                    d.Color = saved.color
+                end
+            end)
         end
     end
 end
@@ -16857,7 +16913,7 @@ local function cleanupOverlay()
     end)
     VM.Enabled = false
     pcall(updateViewmodel)
-    pcall(restoreViewmodelTexture)
+    pcall(restoreViewmodelTexture, false, true)
     pcall(destroyChams)
     for _, slot in ipairs(soundPool) do
         pcall(function()
