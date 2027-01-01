@@ -11017,10 +11017,23 @@ Smooth = 0.1,
 }
 local Tracers = {
 Enabled = true,
-Color = Color3.fromRGB(255, 235, 140),
+Color = Color3.fromRGB(180, 225, 255),
+Color2 = Color3.fromRGB(90, 130, 255),
+Color3 = Color3.fromRGB(120, 90, 255),
+Palette = "Custom",
 Thickness = 0.08,
 Opacity = 0.85,
 Duration = 0.3,
+Speed = 900,
+Style = "Laser 1",
+Effect = "Beam",
+Path = "Curved",
+Shape = "Curved",
+Curve = 0.16,
+Bend = 0.75,
+TrailLength = 0.12,
+Material = "Neon",
+Glow = true,
 MaxRange = 1200,
 }
 local Stats = {
@@ -11322,28 +11335,39 @@ return target.root
 end
 local function solvePrediction(origin, basePos, vel, speed, drop, usePredict, useDrop)
 speed = math.max(tonumber(speed) or 1200, 1)
-local pos = basePos
-local flight = 0
+drop = tonumber(drop) or 0
+local scale = usePredict and (Pred.Scale or 1) or 1
+local flight = (basePos - origin).Magnitude / speed
+local point = basePos
 if usePredict then
-local scale = Pred.Scale or 1
-for _ = 1, 4 do
-local delta = pos - origin
-flight = delta.Magnitude / speed
-local t = flight * scale
-pos = basePos + vel * t
-if useDrop and drop and drop > 0 then
-pos = pos + Vector3.new(0, 0.5 * drop * t * t, 0)
+for _ = 1, 8 do
+local t = math.max(flight * scale, 0)
+point = basePos + vel * t
+if useDrop and drop ~= 0 then
+point = point + Vector3.new(0, 0.5 * drop * t * t, 0)
 end
+local newFlight = (point - origin).Magnitude / speed
+if math.abs(newFlight - flight) < 0.00005 then
+flight = newFlight
+break
 end
-else
-flight = (basePos - origin).Magnitude / speed
+flight = newFlight
 end
-return pos, flight
+local t = math.max(flight * scale, 0)
+point = basePos + vel * t
+if useDrop and drop ~= 0 then
+point = point + Vector3.new(0, 0.5 * drop * t * t, 0)
+end
+elseif useDrop and drop ~= 0 then
+point = basePos + Vector3.new(0, 0.5 * drop * flight * flight, 0)
+end
+return point, flight
 end
 local HOOK_VERSION = 2
 local HookState = sharedEnv.__NeverlarpCombatHook
 local function ensureHook()
 if type(HookState) == "table" and HookState.installed and HookState.version == HOOK_VERSION then
+HookState.inHook = false
 return HookState
 end
 if type(HookState) ~= "table" then
@@ -11750,9 +11774,39 @@ end
 end
 return castAlongShot(pending, nil, ignoreCover)
 end
-local TRACER_POOL = 28
+local TRACER_POOL = 24
+local TRACER_POOL_LIMIT = 512
 local tracerFolder = nil
 local tracerPool = {}
+local tracerNodePool = {}
+local tracerBeamPool = {}
+local tracerHeadPool = {}
+local tracerAttachments = setmetatable({}, { __mode = "k" })
+local tracerMatCache = {}
+local TRACER_STYLES = {
+["Laser 1"] = { Texture = "rbxassetid://7136858729", Width = 0.4, TextureLength = 1 },
+["Laser 2"] = { Texture = "rbxassetid://6333823534", Width = 0.4, TextureLength = 1 },
+["DNA"] = { Texture = "rbxassetid://7071778278", Width = 0.6, TextureLength = 12 },
+["Energy"] = { Texture = "rbxassetid://5864341017", Width = 0.4, TextureLength = 1 },
+["Solid"] = { Texture = "", Width = 0.4, TextureLength = 1 },
+}
+local function resolveTracerMaterial(name)
+if not name or name == "Keep" then
+return Enum.Material.Neon
+end
+local cached = tracerMatCache[name]
+if cached ~= nil then
+return cached or Enum.Material.Neon
+end
+local ok, mat = pcall(function()
+return Enum.Material[name]
+end)
+if not (ok and typeof(mat) == "EnumItem") then
+mat = false
+end
+tracerMatCache[name] = mat
+return mat or Enum.Material.Neon
+end
 local function getTracerFolder()
 if tracerFolder and tracerFolder.Parent then
 return tracerFolder
@@ -11766,6 +11820,159 @@ end
 tracerFolder = f
 return f
 end
+local function takeTracerNode()
+local part = table.remove(tracerNodePool)
+if part then
+return part
+end
+local new = Instance.new("Part")
+new.Name = "TracerNode"
+new.Anchored = true
+new.CanCollide = false
+new.CanQuery = false
+new.CanTouch = false
+new.CastShadow = false
+new.Transparency = 1
+new.Size = Vector3.new(0.2, 0.2, 0.2)
+return new
+end
+local function releaseTracerNode(part)
+part.Parent = nil
+if #tracerNodePool < TRACER_POOL_LIMIT then
+table.insert(tracerNodePool, part)
+else
+part:Destroy()
+end
+end
+local function takeTracerBeam()
+local beam = table.remove(tracerBeamPool)
+if beam then
+return beam
+end
+local new = Instance.new("Beam")
+new.Name = "TracerBeam"
+new.LightEmission = 1
+new.LightInfluence = 0
+new.FaceCamera = true
+new.TextureMode = Enum.TextureMode.Wrap
+return new
+end
+local function releaseTracerBeam(beam)
+beam.Attachment0 = nil
+beam.Attachment1 = nil
+beam.Parent = nil
+if #tracerBeamPool < TRACER_POOL_LIMIT then
+table.insert(tracerBeamPool, beam)
+else
+beam:Destroy()
+end
+end
+local function takeTracerHead()
+local head = table.remove(tracerHeadPool)
+if head then
+return head
+end
+local new = Instance.new("Part")
+new.Name = "TracerHead"
+new.Anchored = true
+new.CanCollide = false
+new.CanQuery = false
+new.CanTouch = false
+new.CastShadow = false
+new.Shape = Enum.PartType.Ball
+new.Size = Vector3.new(0.35, 0.35, 0.35)
+new.Material = Enum.Material.Neon
+return new
+end
+local function releaseTracerHead(head)
+head.Parent = nil
+head.Transparency = 0
+if #tracerHeadPool < TRACER_POOL_LIMIT then
+table.insert(tracerHeadPool, head)
+else
+head:Destroy()
+end
+end
+local function tracerAttachment(part, slot)
+local list = tracerAttachments[part]
+if not list then
+list = {}
+tracerAttachments[part] = list
+end
+local attachment = list[slot]
+if not attachment then
+attachment = Instance.new("Attachment")
+attachment.Parent = part
+list[slot] = attachment
+end
+return attachment
+end
+local function newTracerSlot()
+return {
+busy = false, born = 0, path = {}, nodes = {}, beams = {}, segLen = {}, segEnd = {},
+totalLen = 0, flight = 0.2, fade = 0.3, revealed = 0, lastFade = -1,
+head = nil, trail = nil, headDist = 0, color = Color3.new(1, 1, 1),
+color2 = Color3.new(1, 1, 1), opacity = 0.85, baseTrans = 0.15,
+}
+end
+local function releaseTracerGeometry(slot)
+if slot.trail then
+pcall(function()
+slot.trail:Destroy()
+end)
+slot.trail = nil
+end
+if slot.head then
+releaseTracerHead(slot.head)
+slot.head = nil
+end
+local beams = slot.beams
+if beams then
+for i = #beams, 1, -1 do
+local beam = beams[i]
+beams[i] = nil
+if beam then
+releaseTracerBeam(beam)
+end
+end
+end
+local nodes = slot.nodes
+if nodes then
+for i = #nodes, 1, -1 do
+local node = nodes[i]
+nodes[i] = nil
+if node then
+releaseTracerNode(node)
+end
+end
+end
+slot.path = {}
+slot.segLen = {}
+slot.segEnd = {}
+slot.revealed = 0
+slot.lastFade = -1
+slot.headDist = 0
+end
+local function wipeTracerPools()
+for _, p in ipairs(tracerNodePool) do
+pcall(function()
+p:Destroy()
+end)
+end
+tracerNodePool = {}
+for _, b in ipairs(tracerBeamPool) do
+pcall(function()
+b:Destroy()
+end)
+end
+tracerBeamPool = {}
+for _, h in ipairs(tracerHeadPool) do
+pcall(function()
+h:Destroy()
+end)
+end
+tracerHeadPool = {}
+end
 local function acquireTracer()
 local oldest, oldestBorn
 for _, slot in ipairs(tracerPool) do
@@ -11777,21 +11984,160 @@ oldest, oldestBorn = slot, slot.born
 end
 end
 if #tracerPool < TRACER_POOL then
-local part = Instance.new("Part")
-part.Name = "Tracer"
-part.Anchored = true
-part.CanCollide = false
-part.CanQuery = false
-part.CanTouch = false
-part.CastShadow = false
-part.Material = Enum.Material.Neon
-part.Transparency = 1
-part.Parent = getTracerFolder()
-local slot = { part = part, busy = false, born = 0, duration = 0.3, baseTrans = 0.15 }
+local slot = newTracerSlot()
 tracerPool[#tracerPool + 1] = slot
 return slot
 end
+if oldest then
+releaseTracerGeometry(oldest)
+oldest.busy = false
+end
 return oldest
+end
+local function buildTracerPath(mode, origin, hitPoint, length)
+local points = {}
+local forward = length > 0.001 and (hitPoint - origin).Unit or Vector3.new(0, 0, -1)
+local right = forward:Cross(Vector3.new(0, 1, 0))
+if right.Magnitude < 0.01 then
+right = forward:Cross(Vector3.new(1, 0, 0))
+end
+right = right.Unit
+local up = right:Cross(forward).Unit
+if mode == "Straight" then
+local steps = math.clamp(math.floor(length / 6) + 2, 4, 14)
+for i = 0, steps do
+points[#points + 1] = origin:Lerp(hitPoint, i / steps)
+end
+return points, up
+elseif mode == "Lightning" then
+local zigzags = math.clamp(math.floor(length / 6), 3, 14)
+local bend = math.max(tonumber(Tracers.Bend) or 0.75, 0.15)
+local amplitude = math.max(length * 0.03, 0.4) * bend
+local curve = tonumber(Tracers.Curve) or 0.16
+points[1] = origin
+for i = 1, zigzags - 1 do
+local alpha = i / zigzags
+local sign = (i % 2 == 0) and 1 or -1
+local offset = right * (sign * amplitude * (0.4 + math.random()))
++ up * (amplitude * 0.5 * (math.random() - 0.5))
++ up * (curve * length * 0.5 * math.sin(alpha * math.pi))
+points[#points + 1] = origin:Lerp(hitPoint, alpha) + offset
+end
+points[#points + 1] = hitPoint
+return points, up
+end
+local curve = tonumber(Tracers.Curve) or 0.16
+local steps = math.clamp(math.floor(length / 6), 5, 14)
+if math.abs(curve) < 0.0001 then
+for i = 0, steps do
+points[#points + 1] = origin:Lerp(hitPoint, i / steps)
+end
+return points, up
+end
+local anchor = origin:Lerp(hitPoint, 0.5) + up * (length * curve * 2)
+for i = 0, steps do
+local alpha = i / steps
+local inverse = 1 - alpha
+local point = origin * (inverse * inverse)
++ anchor * (2 * inverse * alpha)
++ hitPoint * (alpha * alpha)
+points[#points + 1] = point
+end
+return points, up
+end
+local function sampleTracerPath(slot, travelled)
+local path = slot.path
+if #path < 2 then
+return slot.origin or Vector3.zero
+end
+if travelled <= 0 then
+return path[1]
+end
+local segEnd = slot.segEnd
+for i = 1, #segEnd do
+if travelled <= segEnd[i] or i == #segEnd then
+local prevEnd = i > 1 and segEnd[i - 1] or 0
+local len = segEnd[i] - prevEnd
+local alpha = len > 0.001 and math.clamp((travelled - prevEnd) / len, 0, 1) or 1
+return path[i]:Lerp(path[i + 1], alpha)
+end
+end
+return path[#path]
+end
+local function hideAllTracerBeams(slot)
+local beams = slot.beams
+if not beams then
+return
+end
+local hidden = NumberSequence.new(1)
+for i = 1, #beams do
+local beam = beams[i]
+if beam and beam.Parent then
+beam.Transparency = hidden
+end
+end
+end
+local function updateTracerSlot(slot, now)
+local elapsed = now - slot.born
+local flight = slot.flight
+local fade = slot.fade
+local total = slot.totalLen
+local baseTrans = slot.baseTrans
+local flightP = elapsed >= flight and 1 or math.max(elapsed / flight, 0)
+local headDist = total * flightP
+slot.headDist = headDist
+if elapsed > flight and elapsed - flight >= fade then
+releaseTracerGeometry(slot)
+slot.busy = false
+return
+end
+local beams = slot.beams
+local segEnd = slot.segEnd
+local revealed = slot.revealed or 0
+while revealed < #segEnd and segEnd[revealed + 1] <= headDist + 0.01 do
+revealed += 1
+local beam = beams[revealed]
+if beam and beam.Parent then
+beam.Transparency = NumberSequence.new(baseTrans)
+end
+end
+slot.revealed = revealed
+local fading = elapsed > flight
+local fadeP = fading and math.clamp((elapsed - flight) / fade, 0, 1) or 0
+if fading then
+if slot.lastFade < 0 or fadeP - slot.lastFade >= 0.04 or fadeP >= 1 then
+slot.lastFade = fadeP
+local trans = NumberSequence.new(math.clamp(baseTrans + (1 - baseTrans) * fadeP, 0, 1))
+for i = 1, revealed do
+local beam = beams[i]
+if beam and beam.Parent then
+beam.Transparency = trans
+end
+end
+end
+end
+local head = slot.head
+if head and head.Parent then
+local pos = sampleTracerPath(slot, headDist)
+head.CFrame = CFrame.new(pos)
+head.Color = slot.color
+head.Transparency = fading and fadeP or 0
+local light = head:FindFirstChild("TracerGlow")
+if light then
+if slot.useGlow and head.Transparency < 0.97 then
+light.Enabled = true
+light.Color = slot.color
+light.Brightness = math.clamp(3 * slot.opacity * (1 - head.Transparency), 0, 10)
+light.Range = 8
+elseif light.Enabled then
+light.Enabled = false
+end
+end
+end
+local trail = slot.trail
+if trail and trail.Parent and fading then
+trail.Transparency = NumberSequence.new(fadeP)
+end
 end
 local function spawnTracer(origin, endPos)
 if not Tracers.Enabled then
@@ -11800,46 +12146,166 @@ end
 if typeof(origin) ~= "Vector3" or typeof(endPos) ~= "Vector3" then
 return
 end
+local cam = Workspace.CurrentCamera
+if cam and (origin - cam.CFrame.Position).Magnitude < 4 then
+origin = origin + cam.CFrame.RightVector * 0.55 + cam.CFrame.UpVector * -0.38 + cam.CFrame.LookVector * 0.6
+end
 local delta = endPos - origin
 local len = delta.Magnitude
+local maxRange = math.clamp(tonumber(Tracers.MaxRange) or 1200, 50, 5000)
+if len > maxRange then
+delta = delta * (maxRange / len)
+endPos = origin + delta
+len = maxRange
+end
 if len < 0.5 then
 return
 end
 local slot = acquireTracer()
-if not slot or not slot.part then
+if not slot then
 return
 end
-local thick = math.clamp(tonumber(Tracers.Thickness) or 0.08, 0.01, 1)
+local data = TRACER_STYLES[Tracers.Style or "Laser 1"] or TRACER_STYLES["Laser 1"]
+local effect = Tracers.Effect or "Beam"
+local pathMode = Tracers.Path or Tracers.Shape or "Curved"
+if pathMode ~= "Straight" and pathMode ~= "Lightning" then
+pathMode = "Curved"
+end
+local points = buildTracerPath(pathMode, origin, endPos, len)
+local thickness = math.clamp(tonumber(Tracers.Thickness) or 0.08, 0.02, 0.5)
+local width = math.max(0.06, thickness * 5) * ((data.Width or 0.4) / 0.4)
 local opacity = math.clamp(tonumber(Tracers.Opacity) or 0.85, 0, 1)
+local speed = math.clamp(tonumber(Tracers.Speed) or 900, 50, 5000)
 local now = os.clock()
-slot.busy = true
+local folder = getTracerFolder()
+local nodes = slot.nodes
+for i = 1, #points do
+local node = takeTracerNode()
+node.CFrame = CFrame.new(points[i])
+node.Parent = folder
+nodes[i] = node
+end
+slot.path = points
+local segLen, segEnd = slot.segLen, slot.segEnd
+local total = 0
+for i = 1, #points - 1 do
+local d = (points[i + 1] - points[i]).Magnitude
+segLen[i] = d
+total += d
+segEnd[i] = total
+end
+slot.totalLen = total
+slot.origin = origin
 slot.born = now
-slot.duration = math.clamp(tonumber(Tracers.Duration) or 0.3, 0.05, 3)
+slot.flight = math.max(total / speed, 0.015)
+slot.fade = math.clamp(tonumber(Tracers.Duration) or 0.3, 0.03, 3)
+slot.color = Tracers.Color or Color3.new(1, 1, 1)
+slot.color2 = Tracers.Color2 or Color3.new(0.35, 0.5, 1)
+slot.opacity = opacity
 slot.baseTrans = 1 - opacity
-local part = slot.part
-part.Size = Vector3.new(thick, thick, len)
-part.CFrame = CFrame.lookAt(origin + delta * 0.5, endPos)
-part.Color = Tracers.Color
-part.Transparency = slot.baseTrans
+slot.revealed = 0
+slot.lastFade = -1
+slot.useGlow = Tracers.Glow ~= false
+slot.busy = true
+local c1 = slot.color
+local c2 = slot.color2
+local c3 = Tracers.Color3 or c2
+local colorSeq
+if c3 ~= c2 and c3 ~= c1 then
+colorSeq = ColorSequence.new({
+ColorSequenceKeypoint.new(0, c1),
+ColorSequenceKeypoint.new(0.5, c2),
+ColorSequenceKeypoint.new(1, c3),
+})
+elseif c2 ~= c1 then
+colorSeq = ColorSequence.new(c1, c2)
+else
+colorSeq = ColorSequence.new(c1)
+end
+local hiddenSeq = NumberSequence.new(1)
+local baseSeq = NumberSequence.new(slot.baseTrans)
+local beams = slot.beams
+for i = 1, #points - 1 do
+if segLen[i] > 0.05 then
+local beam = takeTracerBeam()
+local a0 = tracerAttachment(nodes[i], 1)
+local a1 = tracerAttachment(nodes[i + 1], 2)
+beam.Attachment0 = a0
+beam.Attachment1 = a1
+beam.Texture = data.Texture or ""
+beam.Color = colorSeq
+beam.Width0 = width
+beam.Width1 = width
+beam.TextureLength = data.TextureLength or 1
+beam.TextureMode = Enum.TextureMode.Wrap
+beam.LightEmission = slot.useGlow and 1 or 0
+beam.LightInfluence = 0
+beam.FaceCamera = true
+beam.Transparency = hiddenSeq
+beam.Parent = folder
+beams[i] = beam
+end
+end
+if effect == "Orb" or effect == "Trail" then
+local head = takeTracerHead()
+head.Color = slot.color
+head.Material = resolveTracerMaterial(Tracers.Material or "Neon")
+head.Size = Vector3.new(math.max(0.2, width * 0.65), math.max(0.2, width * 0.65), math.max(0.2, width * 0.65))
+head.CFrame = CFrame.new(points[1])
+head.Transparency = 0
+head.Parent = folder
+local glow = head:FindFirstChild("TracerGlow")
+if not glow then
+glow = Instance.new("PointLight")
+glow.Name = "TracerGlow"
+glow.Shadows = false
+glow.Range = 8
+glow.Parent = head
+end
+glow.Color = slot.color
+glow.Enabled = slot.useGlow
+glow.Brightness = slot.useGlow and math.clamp(3 * opacity, 0, 10) or 0
+slot.head = head
+if effect == "Trail" then
+local a0 = tracerAttachment(nodes[1], 3)
+local a1 = tracerAttachment(head, 4)
+local trail = Instance.new("Trail")
+trail.Attachment0 = a0
+trail.Attachment1 = a1
+trail.Lifetime = math.clamp(tonumber(Tracers.TrailLength) or 0.12, 0.03, 1)
+trail.LightEmission = slot.useGlow and 1 or 0
+trail.LightInfluence = 0
+trail.FaceCamera = true
+trail.Color = colorSeq
+trail.Transparency = NumberSequence.new(0)
+trail.WidthScale = NumberSequence.new(math.max(width, 0.05))
+trail.Parent = folder
+slot.trail = trail
+end
+end
+hideAllTracerBeams(slot)
+for i = 1, #beams do
+local beam = beams[i]
+if beam then
+beam.Transparency = hiddenSeq
+end
+end
+if slot.head then
+slot.head.CFrame = CFrame.new(points[1])
+end
 end
 local function updateTracers(now)
 for _, slot in ipairs(tracerPool) do
 if slot.busy then
-local t = (now - slot.born) / slot.duration
-if t >= 1 then
-slot.busy = false
-slot.part.Transparency = 1
-else
-slot.part.Transparency = math.clamp(slot.baseTrans + t * (1 - slot.baseTrans), 0, 1)
-end
+updateTracerSlot(slot, now)
 end
 end
 end
 local function clearTracers()
 for _, slot in ipairs(tracerPool) do
+if slot.busy then
+releaseTracerGeometry(slot)
 slot.busy = false
-if slot.part and slot.part.Parent then
-slot.part.Transparency = 1
 end
 end
 end
@@ -11868,6 +12334,7 @@ end
 local aaShotYaw = nil
 local aaShotPitch = nil
 local aaShotUntil = 0
+local lastStateBits, lastStateLean, lastStateCrouch = nil, 0, 0
 local function alignShotFacing(dir, now)
 if typeof(dir) ~= "Vector3" then
 return
@@ -11880,22 +12347,26 @@ flat = flat.Unit
 local unit = dir.Unit
 aaShotYaw = math.atan2(-flat.X, -flat.Z)
 aaShotPitch = math.asin(math.clamp(unit.Y, -1, 1))
-aaShotUntil = now + 0.16
-if not AA.Enabled then
-return
+aaShotUntil = now + 0.22
+local stateRemote = NL.StateRemote
+if stateRemote and lastStateBits ~= nil and aaShotPitch ~= nil then
+local stateFn = stateRemote.FireServer
+if stateFn then
+pcall(stateFn, stateRemote, lastStateBits, aaShotPitch, lastStateLean, lastStateCrouch)
+end
 end
 local char = LocalPlayer.Character
 local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
-if not root then
-return
-end
+if root then
 pcall(function()
 root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, aaShotYaw, 0)
 end)
 end
+end
 local function interceptNamecall(self, method, ...)
 if method == "FireServer" and NL.StateRemote and self == NL.StateRemote then
 local bits, pitch, lean, crouch = ...
+lastStateBits, lastStateLean, lastStateCrouch = bits, lean, crouch
 if aaShotUntil > os.clock() and aaShotPitch and typeof(pitch) == "number" then
 local stateFn = self.FireServer
 if stateFn then
@@ -11926,7 +12397,10 @@ Stats.lastFireDir = dir
 Stats.lastFireId = id
 Stats.lastFireAt = os.clock()
 local didRedirect = false
-if Silent.Enabled then
+local localCharNow = LocalPlayer.Character
+local localRootNow = localCharNow and (localCharNow:FindFirstChild("HumanoidRootPart") or localCharNow.PrimaryPart)
+local originPlausible = localRootNow ~= nil and (origin - localRootNow.Position).Magnitude <= 14
+if Silent.Enabled and originPlausible then
 Stats.shots = Stats.shots + 1
 Stats.lastShotAt = os.clock()
 if math.random() * 100 <= Silent.HitChance then
@@ -11937,6 +12411,11 @@ local delta = pick.point - origin
 if delta.Magnitude > 1e-3 then
 local now = os.clock()
 local newDir = delta.Unit
+local dirFinite = newDir.X == newDir.X and newDir.Y == newDir.Y and newDir.Z == newDir.Z
+and math.abs(newDir.X) <= 1.001 and math.abs(newDir.Y) <= 1.001 and math.abs(newDir.Z) <= 1.001
+if not dirFinite then
+return false
+end
 local pelletCount = math.max(1, math.floor(tonumber(stats.pellets) or 1))
 local tracks = {}
 for k = 1, pelletCount do
@@ -12208,34 +12687,38 @@ local aaAppliedYaw = nil
 local aaLastAt = nil
 local aaLastUpdate = nil
 local function updateAntiAim(now)
+local char = LocalPlayer.Character
+local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+local cam = Workspace.CurrentCamera
+local shotWindow = (aaShotUntil > now and aaShotYaw ~= nil) and true or false
 if not AA.Enabled then
 aaAppliedYaw = nil
 aaLastAt = nil
 aaLastUpdate = nil
+if shotWindow and root then
+root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, aaShotYaw, 0)
+end
 return
 end
-local char = LocalPlayer.Character
-local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
 local hum = char and char:FindFirstChildOfClass("Humanoid")
-local cam = Workspace.CurrentCamera
 if not (root and hum and cam and hum.Health > 0) then
 return
 end
-local shotWindow = (aaShotUntil > now and aaShotYaw) and true or false
-if not shotWindow then
-if now - (aaLastUpdate or 0) < 0.033 then
-return
-end
-end
-aaLastUpdate = now
-local look = cam.CFrame.LookVector
-local camYaw = math.atan2(look.X, -look.Z)
 if shotWindow then
 aaAppliedYaw = aaShotYaw
 aaLastAt = now
 root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, aaShotYaw, 0)
 return
 end
+if now - (aaLastUpdate or 0) < 0.033 then
+if aaAppliedYaw then
+root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, -aaAppliedYaw, 0)
+end
+return
+end
+aaLastUpdate = now
+local look = cam.CFrame.LookVector
+local camYaw = math.atan2(look.X, -look.Z)
 local aimAmt = 0
 local misc = NL.Misc
 if misc and type(misc.GetAimAmount) == "function" then
@@ -12315,6 +12798,16 @@ end
 aaAppliedYaw = wrapAngle(aaAppliedYaw + diff)
 root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, -aaAppliedYaw, 0)
 end
+local AA_BIND = "NeverlarpAntiAim"
+pcall(function()
+RunService:UnbindFromRenderStep(AA_BIND)
+end)
+RunService:BindToRenderStep(AA_BIND, Enum.RenderPriority.Last.Value, function()
+if stopped then
+return
+end
+pcall(updateAntiAim, os.clock())
+end)
 local function updateTrigger(now)
 now = now or os.clock()
 local releasedThisFrame = false
@@ -12910,6 +13403,18 @@ if not cam then
 return
 end
 local now = os.clock()
+if HookState then
+if HookState.inHook then
+if not HookState.inHookAt then
+HookState.inHookAt = now
+elseif now - HookState.inHookAt > 0.75 then
+HookState.inHook = false
+HookState.inHookAt = nil
+end
+elseif HookState.inHookAt then
+HookState.inHookAt = nil
+end
+end
 pcall(updateZoomTween, now)
 if now - lastSample >= 0.05 then
 lastSample = now
@@ -12921,11 +13426,6 @@ local ok, err = pcall(updateAimbot, now)
 if not ok and not aimErrLogged then
 aimErrLogged = true
 warn("[Neverlarp] aimbot error: " .. tostring(err))
-end
-local okAA, errAA = pcall(updateAntiAim, now)
-if not okAA and not aimErrLogged then
-aimErrLogged = true
-warn("[Neverlarp] anti-aim error: " .. tostring(errAA))
 end
 pcall(updateTrigger, now)
 pcall(updateTracers, now)
@@ -12947,7 +13447,11 @@ end
 end
 if HookState then
 HookState.active = false
+HookState.inHook = false
 end
+pcall(function()
+RunService:UnbindFromRenderStep(AA_BIND)
+end)
 if fovCircle then
 pcall(function()
 fovCircle.Visible = false
@@ -12975,6 +13479,7 @@ end)
 tracerFolder = nil
 end
 tracerPool = {}
+pcall(wipeTracerPools)
 end
 local baseUnload = Library.Unload
 Library.Unload = function(self, ...)
@@ -15598,22 +16103,88 @@ end
 toggle(TracerSection, "bullet tracers", "nl_tracer_enabled", TracerCfg.Enabled ~= false, function(v)
 setTracer("Enabled", v)
 end)
+dropdown(TracerSection, "style", "nl_tracer_style", { "Laser 1", "Laser 2", "DNA", "Energy", "Solid" }, TracerCfg.Style or "Laser 1", function(v)
+setTracer("Style", v)
+end, 130)
+dropdown(TracerSection, "effect", "nl_tracer_effect", { "Beam", "Trail", "Orb" }, TracerCfg.Effect or "Beam", function(v)
+setTracer("Effect", v)
+end, 130)
+dropdown(TracerSection, "path", "nl_tracer_shape", { "Straight", "Curved", "Lightning" }, TracerCfg.Path or TracerCfg.Shape or "Curved", function(v)
+setTracer("Path", v)
+setTracer("Shape", v)
+end, 130)
+slider(TracerSection, "speed", "nl_tracer_speed", 200, 3000, tonumber(TracerCfg.Speed) or 900, 50, " st/s", function(v)
+setTracer("Speed", v)
+end)
 slider(TracerSection, "thickness", "nl_tracer_thickness", 0.02, 0.5, tonumber(TracerCfg.Thickness) or 0.08, 0.01, "", function(v)
 setTracer("Thickness", v)
 end)
 slider(TracerSection, "opacity", "nl_tracer_opacity", 0.1, 1, tonumber(TracerCfg.Opacity) or 0.85, 0.05, "", function(v)
 setTracer("Opacity", v)
 end)
-slider(TracerSection, "duration", "nl_tracer_duration", 0.05, 1.5, tonumber(TracerCfg.Duration) or 0.3, 0.05, " s", function(v)
+slider(TracerSection, "fade time", "nl_tracer_duration", 0.05, 1.5, tonumber(TracerCfg.Duration) or 0.3, 0.05, " s", function(v)
 setTracer("Duration", v)
+end)
+slider(TracerSection, "arc curve", "nl_tracer_curve", -0.4, 0.8, tonumber(TracerCfg.Curve) or 0.16, 0.01, "", function(v)
+setTracer("Curve", v)
+end)
+slider(TracerSection, "lightning bend", "nl_tracer_bend", 0, 2, tonumber(TracerCfg.Bend) or 0.75, 0.05, "", function(v)
+setTracer("Bend", v)
+end)
+slider(TracerSection, "trail length", "nl_tracer_trail", 0.02, 0.5, tonumber(TracerCfg.TrailLength) or 0.12, 0.01, " s", function(v)
+setTracer("TrailLength", v)
+end)
+local TRACER_MATERIALS = {
+"Neon", "ForceField", "Glass", "SmoothPlastic", "Plastic", "Metal",
+"DiamondPlate", "Aluminum", "Foil", "Marble", "Granite", "Ice",
+"CeramicTiles", "Rubber", "Wood",
+}
+dropdown(TracerSection, "head material", "nl_tracer_material", TRACER_MATERIALS, TracerCfg.Material or "Neon", function(v)
+setTracer("Material", v)
+end, 130, 200)
+toggle(TracerSection, "glow", "nl_tracer_glow", TracerCfg.Glow ~= false, function(v)
+setTracer("Glow", v == true)
 end)
 slider(TracerSection, "max range", "nl_tracer_range", 100, 3000, tonumber(TracerCfg.MaxRange) or 1200, 10, " studs", function(v)
 setTracer("MaxRange", v)
 end)
-colorOption(OverlayColorsSection, "bullet tracer color", "nl_tracer_color", TracerCfg.Color or Color3.fromRGB(255, 235, 140), function(c)
+colorOption(TracerSection, "tracer color 1", "nl_tracer_color", TracerCfg.Color or Color3.fromRGB(180, 225, 255), function(c)
 setTracer("Color", c)
 end)
-TracerSection:Label({ Name = "neon beams from the muzzle to the hit / target point" })
+colorOption(TracerSection, "tracer color 2", "nl_tracer_color2", TracerCfg.Color2 or Color3.fromRGB(90, 130, 255), function(c)
+setTracer("Color2", c)
+end)
+colorOption(TracerSection, "tracer color 3", "nl_tracer_color3", TracerCfg.Color3 or Color3.fromRGB(120, 90, 255), function(c)
+setTracer("Color3", c)
+end)
+local TRACER_PRESETS = {
+["Ice"] = { Color3.fromRGB(200, 240, 255), Color3.fromRGB(90, 180, 255), Color3.fromRGB(70, 90, 255) },
+["Gold"] = { Color3.fromRGB(255, 240, 170), Color3.fromRGB(255, 195, 70), Color3.fromRGB(255, 120, 20) },
+["Toxic"] = { Color3.fromRGB(200, 255, 160), Color3.fromRGB(80, 255, 90), Color3.fromRGB(20, 150, 80) },
+["Pink"] = { Color3.fromRGB(255, 210, 250), Color3.fromRGB(255, 90, 220), Color3.fromRGB(170, 60, 255) },
+["Sunset"] = { Color3.fromRGB(255, 230, 150), Color3.fromRGB(255, 120, 80), Color3.fromRGB(180, 40, 140) },
+["RGB"] = { Color3.fromRGB(255, 80, 80), Color3.fromRGB(80, 255, 120), Color3.fromRGB(80, 120, 255) },
+["Mono"] = { Color3.fromRGB(255, 255, 255), Color3.fromRGB(200, 200, 200), Color3.fromRGB(120, 120, 120) },
+}
+dropdown(TracerSection, "color preset", "nl_tracer_palette", { "Custom", "Ice", "Gold", "Toxic", "Pink", "Sunset", "RGB", "Mono" }, TracerCfg.Palette or "Custom", function(v)
+setTracer("Palette", v)
+local preset = TRACER_PRESETS[v]
+if preset then
+local c1, c2, c3 = preset[1], preset[2], preset[3]
+setTracer("Color", c1)
+setTracer("Color2", c2)
+setTracer("Color3", c3)
+local set = NL.Library and NL.Library.SetFlags
+if set then
+if set.nl_tracer_color then pcall(set.nl_tracer_color, c1, 1) end
+if set.nl_tracer_color2 then pcall(set.nl_tracer_color2, c2, 1) end
+if set.nl_tracer_color3 then pcall(set.nl_tracer_color3, c3, 1) end
+end
+end
+end, 130)
+TracerSection:Label({ Name = "textured Beam trails: Laser 1 / 2, DNA, Energy, Solid" })
+TracerSection:Label({ Name = "effect: Beam / Trail / Orb; path: Straight / Curved / Lightning" })
+TracerSection:Label({ Name = "3-color gradient + presets; travels at speed, follows bullet" })
 toggle(VMSection, "viewmodel changer", "nl_vm_enabled", VM.Enabled, function(v)
 VM.Enabled = v
 end, "offsets / scales your first-person viewmodel (visual only)")
@@ -17000,19 +17571,28 @@ end
 return nil
 end
 local lastBhopJump = 0
+local bhopPhase = 0
+local BHOP_MAX_VEL = 13
 local function bhopJumpCap()
-local cap = 18
+local cap = 13
 if OgConfig and type(OgConfig.Move) == "table" and type(OgConfig.Move.JumpUp) == "number" then
-cap = math.clamp(OgConfig.Move.JumpUp, 10, 22)
+cap = math.min(math.clamp(OgConfig.Move.JumpUp, 10, 22), BHOP_MAX_VEL)
 end
 return cap
 end
+local BHOP_STATE = {
+Running = Enum.HumanoidStateType.Running,
+Landed = Enum.HumanoidStateType.Landed,
+Jumping = Enum.HumanoidStateType.Jumping,
+Freefall = Enum.HumanoidStateType.Freefall,
+}
 local function updateBhop()
 if not Move.Bhop or Move.Fly then
 return
 end
 if not (HeldKeys[KEY_SPACE] == true or UserInputService:IsKeyDown(KEY_SPACE)) then
 lastBhopJump = 0
+bhopPhase = 0
 return
 end
 local char, hum, root = getLocalRig()
@@ -17027,23 +17607,43 @@ local dir = getWishDir(cam)
 local speed = math.clamp(tonumber(Move.BhopSpeed) or 28, 8, 30)
 local jumpCap = bhopJumpCap()
 local power = math.clamp(tonumber(Move.JumpPower) or jumpCap, 5, jumpCap)
-local grounded = hum.FloorMaterial ~= Enum.Material.Air
 local now = os.clock()
 local v = root.AssemblyLinearVelocity
+local state = hum:GetState()
+local air = state == BHOP_STATE.Jumping or state == BHOP_STATE.Freefall
+or hum.FloorMaterial == Enum.Material.Air
+local grounded = (state == BHOP_STATE.Running or state == BHOP_STATE.Landed)
+and hum.FloorMaterial ~= Enum.Material.Air and v.Y <= 1.0
+if bhopPhase == 1 then
+if air then
+bhopPhase = 2
+elseif grounded and now - lastBhopJump > 0.2 then
+bhopPhase = 0
+end
+elseif bhopPhase == 2 then
+if grounded then
+bhopPhase = 0
+end
+end
 hum:Move(Vector3.zero, false)
 local hx, hz = 0, 0
 if dir then
 hx, hz = dir.X * speed, dir.Z * speed
 end
-local vy = v.Y
-if grounded and now - lastBhopJump >= 0.03 then
+if bhopPhase == 0 and grounded then
+bhopPhase = 1
 lastBhopJump = now
-vy = power
 local gravity = Workspace.Gravity > 0 and Workspace.Gravity or 35
 hum.JumpHeight = math.max((power * power) / (2 * gravity), 0.1)
 hum.Jump = true
+local st = EngineState or findEngineState()
+if st and type(st.u64) == "table" then
+st.u64.jumpAt = now
 end
-root.AssemblyLinearVelocity = Vector3.new(hx, vy, hz)
+root.AssemblyLinearVelocity = Vector3.new(hx, power, hz)
+return
+end
+root.AssemblyLinearVelocity = Vector3.new(hx, v.Y, hz)
 end
 local BHOP_BIND = "NeverlarpBhop"
 pcall(function()
@@ -19120,7 +19720,6 @@ local gdt = WeatherState.groundAcc
 WeatherState.groundAcc = 0
 updateWeatherGround(gdt, folder, camPos, mode, wantRain, wantSnow)
 end
-updateWeatherViewModel(folder, mode, camPos, dt, now)
 if mode == "Thunderstorm" then
 if not WeatherState.flashPart then
 WeatherState.flashPart = newWeatherPart(folder, "StormLight", Vector3.new(0.2, 0.2, 0.2), Color3.fromRGB(210, 225, 255), 1, Enum.Material.Neon)
@@ -19651,6 +20250,9 @@ proneTarget = 1
 crouchTarget = 0.85
 elseif stance == 1 then
 crouchTarget = math.clamp(math.max(0.25, crouchRaw), 0, 1)
+elseif grounded and hipHeight <= 0.8 then
+proneTarget = 1
+crouchTarget = 0.85
 elseif grounded and hipHeight < 2.35 then
 crouchTarget = math.clamp((2.78 - hipHeight) / 0.85, 0, 1)
 end
@@ -19726,11 +20328,12 @@ kneeR = kneeR * (1 - crouch) + chKneeR * crouch
 kneeL = kneeL * (1 - crouch) + chKneeL * crouch
 end
 if prone > 0.001 then
-local crawl = s * 0.22 * math.min(stride, 1)
-local pHipR = 0.45 + crawl
-local pHipL = 0.45 - crawl
-local pKneeR = 0.35 + math.max(0, -s) * 0.22
-local pKneeL = 0.35 + math.max(0, s) * 0.22
+local crawl = s * 0.18 * math.min(stride, 1)
+local breatheP = math.sin(now * 1.25) * 0.02
+local pHipR = 0.10 + breatheP + crawl * 0.65
+local pHipL = 0.10 + breatheP - crawl * 0.65
+local pKneeR = 0.16 + math.max(0, -s) * 0.20 * math.min(stride, 1)
+local pKneeL = 0.16 + math.max(0, s) * 0.20 * math.min(stride, 1)
 hipR = hipR * (1 - prone) + pHipR * prone
 hipL = hipL * (1 - prone) + pHipL * prone
 kneeR = kneeR * (1 - prone) + pKneeR * prone
@@ -19759,9 +20362,9 @@ local ankleL = math.clamp((kneeL - hipL) * 0.68, -0.75, 0.85)
 local idle = 1 - run
 local breath = math.sin(now * 1.5) * 0.014
 local idleShift = math.sin(now * 0.8) * 0.012 * idle
-local lean = 0.05 + run * 0.10 + sprint * 0.11 + crouch * 0.25 + prone * 0.18
-+ air * 0.03 + land * 0.17 - aim * 0.035
-local twist = -s * 0.10 * stride * (1 - crouch * 0.55) * (1 - air * 0.5)
+local lean = 0.05 + run * 0.10 + sprint * 0.11 + crouch * 0.25 * (1 - prone * 0.7)
++ air * 0.03 + land * 0.17 - aim * 0.035 - prone * 0.10
+local twist = -s * 0.10 * stride * (1 - crouch * 0.55) * (1 - air * 0.5) * (1 - prone * 0.6)
 local yawTorso = -0.03 - aim * 0.035 + twist
 local sideRoll = s * 0.035 * stride * (1 - crouch * 0.5) + idleShift
 local rootBob = 0
@@ -19772,14 +20375,17 @@ rootBob -= land * 0.10
 local rootRig = tpMotor(char, "Root")
 if rootRig then
 local p = prone
-local rootCF = CFrame.new(0, rootBob - p * 0.52, 0) * CFrame.Angles(-1.28 * p, 0, 0)
+local crawlBob = math.sin(phase * 2) * 0.018 * p * math.min(stride, 1)
+local crawlRoll = s * 0.030 * p * math.min(stride, 1)
+local rootCF = CFrame.new(0, rootBob - p * 0.70 + crawlBob, 0)
+* CFrame.Angles(-1.32 * p, 0, crawlRoll + math.sin(now * 1.1) * 0.012 * p)
 tpSetJointCF(rootRig, rootCF)
 end
 tpSetJoint(tpMotor(char, "Waist"), -lean, yawTorso, sideRoll)
 tpSetJoint(tpMotor(char, "Neck"),
-lean * 0.58 + breath * 0.5 - aim * 0.04 - prone * 0.55,
--yawTorso * 0.55 + math.sin(now * 0.55) * 0.05 * idle,
--sideRoll * 0.6)
+lean * 0.58 + breath * 0.5 - aim * 0.04 + prone * 0.86,
+-yawTorso * 0.55 + math.sin(now * 0.55) * 0.05 * idle * (1 - prone),
+-sideRoll * 0.6 - math.sin(now * 0.9) * 0.08 * prone)
 local sway = c * 0.03 * run
 local aimLift = aim * 0.30
 local idleLift = idle * 0.03
@@ -19793,6 +20399,26 @@ local lsRx = 1.10 + aimLift * 0.8 + idleLift - breath - sway * 0.7
 local lsRy = -1.90 + sprint * 0.12
 local lsRz = 0.10 + aim * 0.05
 local leRx = 0.50 + aim * 0.10 + sprint * 0.12 + equipW * 0.14
+if prone > 0.001 then
+local crawlArm = s * 0.20 * math.min(stride, 1)
+local tRsRx = 1.48 + aim * 0.10 + crawlArm * 0.55
+local tRsRy = 0.68 - aim * 0.12
+local tRsRz = 0.22
+local tReRx = 1.28 + aim * 0.15 - crawlArm * 0.35
+local tLsRx = 1.42 + aim * 0.06 - crawlArm * 0.55
+local tLsRy = -0.92 + aim * 0.10
+local tLsRz = 0.16
+local tLeRx = 1.20 - crawlArm * 0.30
+local p = prone
+rsRx = rsRx * (1 - p) + tRsRx * p
+rsRy = rsRy * (1 - p) + tRsRy * p
+rsRz = rsRz * (1 - p) + tRsRz * p
+reRx = reRx * (1 - p) + tReRx * p
+lsRx = lsRx * (1 - p) + tLsRx * p
+lsRy = lsRy * (1 - p) + tLsRy * p
+lsRz = lsRz * (1 - p) + tLsRz * p
+leRx = leRx * (1 - p) + tLeRx * p
+end
 if reloadW > 0.01 then
 local osc = math.sin(now * 10)
 local w = reloadW * 0.78
@@ -19807,12 +20433,12 @@ tpSetJoint(tpMotor(char, "RightWrist"), -0.40 + aim * 0.05 - crouch * 0.04 + lan
 tpSetJoint(tpMotor(char, "LeftShoulder"), lsRx, lsRy, lsRz)
 tpSetJoint(tpMotor(char, "LeftElbow"), leRx, 0, 0)
 tpSetJoint(tpMotor(char, "LeftWrist"), 0.08 + reloadW * 0.3, 0, -0.12 - reloadW * 0.15)
-tpSetJoint(tpMotor(char, "RightHip"), hipR, 0, 0)
-tpSetJoint(tpMotor(char, "LeftHip"), hipL, 0, 0)
+tpSetJoint(tpMotor(char, "RightHip"), hipR, 0, prone * 0.14)
+tpSetJoint(tpMotor(char, "LeftHip"), hipL, 0, -prone * 0.14)
 tpSetJoint(tpMotor(char, "RightKnee"), -kneeR, 0, 0)
 tpSetJoint(tpMotor(char, "LeftKnee"), -kneeL, 0, 0)
-tpSetJoint(tpMotor(char, "RightAnkle"), ankleR, 0, 0)
-tpSetJoint(tpMotor(char, "LeftAnkle"), ankleL, 0, 0)
+tpSetJoint(tpMotor(char, "RightAnkle"), ankleR + prone * 0.30, 0, prone * 0.10)
+tpSetJoint(tpMotor(char, "LeftAnkle"), ankleL + prone * 0.30, 0, -prone * 0.10)
 end
 local function updateThirdPerson()
 pcall(tpUpdateGameScopeSuppression)
