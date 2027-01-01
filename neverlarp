@@ -9201,7 +9201,14 @@ local DETECTOR_FLAG_ORDER = {
     { "FLY", "FLY" },
 }
 
+local detectorNextAt = 0
 local function updateCheaterDetector(now)
+    -- Movement heuristics only need ~20 Hz (dt is measured between samples, so
+    -- speed/teleport detection stays accurate).
+    if now < detectorNextAt then
+        return
+    end
+    detectorNextAt = now + 0.05
     if not Detector.Enabled then
         for _, w in pairs(MoveWatch) do
             w.flags = {}
@@ -10252,9 +10259,7 @@ local function updateESP(now)
                         entry = createESP(plr, char, root, false, plr.DisplayName)
                         ESP_Entries[plr] = entry
                     end
-                    local ok, err = xpcall(renderESP, function(e)
-                        return tostring(e) .. "\n" .. debug.traceback()
-                    end, entry, hum, char, root, dist, now, false)
+                    local ok, err = pcall(renderESP, entry, hum, char, root, dist, now, false)
                     if not ok then
                         warn("[Neverlarp] ESP render error: " .. tostring(err))
                         removeESP(plr)
@@ -11835,7 +11840,6 @@ local Aim = {
     KeyHeld = false,
     FOV = 30,
     Smoothness = 5,
-    Instant = false, -- snap straight onto the target, no smoothing / step clamp
     MaxDistance = 600,
     Part = "Head",
     Targets = "AI + Players",
@@ -12967,7 +12971,7 @@ local function alignShotFacing(dir, now)
     local unit = dir.Unit
     aaShotYaw = math.atan2(-flat.X, -flat.Z)
     aaShotPitch = math.asin(math.clamp(unit.Y, -1, 1))
-    aaShotUntil = now + 0.12
+    aaShotUntil = now + 0.16
     if not AA.Enabled then
         return
     end
@@ -13247,9 +13251,8 @@ local function updateAimbot(now)
 
     calibrateAim(cam)
 
-    -- Aimbot / Instant Aim only lock on while enabled AND the aim key is held.
-    -- Never auto-lock just because the feature toggle is on.
-    if not ((Aim.Enabled or Aim.Instant) and Aim.KeyHeld) then
+    -- Aimbot only locks on while its toggle is ON and its aim key is held.
+    if not (Aim.Enabled == true and Aim.KeyHeld == true) then
         AimCtl.lastSentX, AimCtl.lastSentY = 0, 0
         AimCtl.targetChar = nil
         AimCtl.lastAimAt = nil
@@ -13327,26 +13330,17 @@ local function updateAimbot(now)
     local dpitch = desiredPitch - curPitch
 
     local smooth = math.clamp(tonumber(Aim.Smoothness) or 5, 1, 20)
-    local instant = Aim.Instant == true
     local ppr = math.clamp(AimCtl.ppr, 50, 20000)
-    local alpha
-    if instant then
-        alpha = 1
-    else
-        -- Frame-rate independent exponential smoothing (same feel at 60 / 240
-        -- FPS). Smoothness 1..20 maps to a fast..gentle response; only the
-        -- standalone Instant Aim feature snaps in one frame.
-        local rate = 28 / smooth
-        alpha = 1 - math.exp(-rate * dt)
-        alpha = math.clamp(alpha, 0.001, 1)
-    end
-    local maxStep = instant and 6000 or math.max(80, 6000 * dt)
+    -- Frame-rate independent exponential smoothing (same feel at 60 / 240 FPS).
+    local rate = 28 / smooth
+    local alpha = math.clamp(1 - math.exp(-rate * dt), 0.001, 1)
+    local maxStep = math.max(80, 6000 * dt)
 
     local mx = math.clamp(dyaw * ppr * alpha, -maxStep, maxStep)
     local my = math.clamp(-dpitch * ppr * alpha, -maxStep, maxStep)
 
     -- Tiny deadzone prevents micro-jitter when already on target.
-    local threshold = instant and 0.02 or 0.08
+    local threshold = 0.08
     if math.abs(mx) < threshold then
         mx = 0
     end
@@ -13370,9 +13364,13 @@ end
 local aaLastFlick = 0
 local aaSign = 1
 local aaRandom = 0
+local aaAppliedYaw = nil
+local aaLastAt = nil
 
 local function updateAntiAim(now)
     if not AA.Enabled then
+        aaAppliedYaw = nil
+        aaLastAt = nil
         return
     end
     local char = LocalPlayer.Character
@@ -13389,13 +13387,33 @@ local function updateAntiAim(now)
     -- Keep the root aligned with the outgoing fire direction briefly around a
     -- shot so server-visible orientation and the fire packet agree.
     if aaShotUntil > now and aaShotYaw then
+        aaAppliedYaw = aaShotYaw
+        aaLastAt = now
         pcall(function()
             root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, aaShotYaw, 0)
         end)
         return
     end
-    local jitter = math.rad(math.clamp(tonumber(AA.JitterAngle) or 60, 1, 180))
-    local interval = math.clamp(tonumber(AA.JitterInterval) or 0.09, 0.02, 1)
+
+    -- While scoping / aiming, keep the root facing the camera (no anti-aim
+    -- offset). Mismatched root orientation around ADS shots was one of the
+    -- sources of server "invalid" shot kicks.
+    local aimAmt = 0
+    local st = EngineState or findEngineState()
+    if st and st.u70 then
+        aimAmt = tonumber(st.u70.aim) or 0
+    end
+    if aimAmt > 0.05 then
+        aaAppliedYaw = camYaw
+        aaLastAt = now
+        pcall(function()
+            root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, -camYaw, 0)
+        end)
+        return
+    end
+
+    local jitter = math.rad(math.clamp(tonumber(AA.JitterAngle) or 60, 1, 150))
+    local interval = math.clamp(tonumber(AA.JitterInterval) or 0.09, 0.06, 1)
 
     if now - aaLastFlick >= interval then
         aaLastFlick = now
@@ -13404,7 +13422,7 @@ local function updateAntiAim(now)
     end
 
     local mode = AA.Mode
-    local yaw, pitch = camYaw, 0
+    local yaw = camYaw
 
     if mode == "Jitter" then
         local jt = AA.JitterType
@@ -13425,10 +13443,12 @@ local function updateAntiAim(now)
             yaw = camYaw + aaSign * jitter
         end
     elseif mode == "Static" then
-        yaw = camYaw + math.rad(tonumber(AA.StaticYaw) or 180)
-        pitch = math.rad(math.clamp(tonumber(AA.StaticPitch) or 0, -89, 89))
+        yaw = camYaw + math.rad(math.clamp(tonumber(AA.StaticYaw) or 180, -180, 180))
+        -- StaticPitch is intentionally ignored on the root: pitching the
+        -- HumanoidRootPart caused server invalid-orientation kicks.
     elseif mode == "Spinbot" then
-        local speed = math.clamp(tonumber(AA.SpinSpeed) or 720, 60, 3600)
+        -- Cap spin speed to a server-plausible rotation rate (was up to 3600°/s).
+        local speed = math.clamp(tonumber(AA.SpinSpeed) or 720, 60, 720)
         yaw = camYaw + math.rad(speed) * now
     elseif mode == "Backward" then
         local targetYaw = nil
@@ -13449,10 +13469,27 @@ local function updateAntiAim(now)
         yaw = (targetYaw or (camYaw + math.pi)) + math.rad(tonumber(AA.BackwardOffset) or 0)
     end
 
+    if yaw ~= yaw or yaw == math.huge or yaw == -math.huge then
+        yaw = camYaw
+    end
+
+    -- Yaw-only rotation (root stays upright) with a capped angular speed so
+    -- mode changes / jitter cannot violently snap the character orientation.
+    local dt = math.clamp(now - (aaLastAt or now), 0, 0.05)
+    aaLastAt = now
+    if aaAppliedYaw == nil then
+        aaAppliedYaw = camYaw
+    end
+    local maxStep = math.rad(900) * dt
+    local diff = wrapAngle(yaw - aaAppliedYaw)
+    if math.abs(diff) > maxStep then
+        diff = maxStep * (diff >= 0 and 1 or -1)
+    end
+    aaAppliedYaw = wrapAngle(aaAppliedYaw + diff)
+
     -- Roblox LookVector = (-sin a, 0, -cos a) for CFrame.Angles(0, a, 0), so a
-    -- yaw measured as atan2(look.X, -look.Z) is applied negated. Positive pitch
-    -- tilts the model / head down.
-    root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, -yaw, 0) * CFrame.Angles(-pitch, 0, 0)
+    -- yaw measured as atan2(look.X, -look.Z) is applied negated.
+    root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, -aaAppliedYaw, 0)
 end
 
 ---------------------------------------------------------------------------
@@ -13499,7 +13536,7 @@ local function updateTrigger(now)
     -- 1) Aimbot target: fire when the aimbot's target is actually hittable.
     -- With silent aim enabled the shot can be delivered immediately; without
     -- silent aim we wait until the camera is aligned onto the target part.
-    local aimActive = (Aim.Enabled or Aim.Instant) and Aim.KeyHeld
+    local aimActive = Aim.Enabled and Aim.KeyHeld
     if aimActive and Stats.aimTarget and Stats.aimPoint then
         local t = Stats.aimTarget
         local point = Stats.aimPoint
@@ -13713,7 +13750,7 @@ local function updateFovCircle()
         return
     end
     local cam = Workspace.CurrentCamera
-    if not cam or not (Aim.Enabled or Aim.Instant) or not Aim.FOVCircle then
+    if not cam or not Aim.Enabled or not Aim.FOVCircle then
         pcall(function()
             fovCircle.Visible = false
         end)
@@ -13770,7 +13807,6 @@ end
 
 local CombatPage = Window:Page({ Name = "Combat" })
 local AimSection = CombatPage:Section({ Name = "Aimbot", Side = 1 })
-local InstantSection = CombatPage:Section({ Name = "Instant Aim", Side = 1 })
 local AASection = CombatPage:Section({ Name = "Anti-Aim", Side = 1 })
 local TriggerSection = CombatPage:Section({ Name = "Triggerbot", Side = 1 })
 local SilentSection = CombatPage:Section({ Name = "Silent Aim", Side = 2 })
@@ -13844,17 +13880,6 @@ end)
 
 AimSection:Label({ Name = "leads velocity + bullet drop using live weapon stats" })
 AimSection:Label({ Name = "aimbot only locks on while the aim key above is held" })
-
----------------------------------------------------------------------------
--- INSTANT AIM (standalone feature: snaps onto the target when aim key held)
----------------------------------------------------------------------------
-
-toggle(InstantSection, "instant aim", "nl_aim_instant", Aim.Instant, function(v)
-    Aim.Instant = v == true
-end, "standalone feature: snaps straight onto the target in one frame when the aim key is held")
-
-InstantSection:Label({ Name = "uses the aim key (hold) + aim fov / targets from the Aimbot section" })
-InstantSection:Label({ Name = "works with or without the smooth aimbot toggle; still requires holding the aim key" })
 
 ---------------------------------------------------------------------------
 -- SILENT AIM
@@ -14177,8 +14202,9 @@ if type(NL.RegisterHotkey) == "function" then
     NL.RegisterHotkey("Aim Assist", function()
         return AimKeybind and AimKeybind.Value or "NONE"
     end, function()
-        return (Aim.Enabled or Aim.Instant) and Aim.KeyHeld
+        return Aim.Enabled == true and Aim.KeyHeld == true
     end)
+
     NL.RegisterHotkey("Silent Aim", function()
         return Silent.Enabled and "ON" or "OFF"
     end, function()
@@ -14311,6 +14337,12 @@ local function isAiming()
         end
     end
     return false
+end
+
+local function scopeRemovalEnabled()
+    local m = NL.Misc
+    local tp = m and m.ThirdPerson
+    return tp == nil or tp.NoScope ~= false
 end
 
 ---------------------------------------------------------------------------
@@ -15905,6 +15937,7 @@ local chamsLastUpdate = 0
 local chamsErrorLogged = false
 
 local function destroyChamModel(model)
+    chamsPropCache[model] = nil
     local hl = chamsHighlights[model]
     if hl then
         pcall(function()
@@ -15965,7 +15998,7 @@ local function desiredChams()
     end
 
     local tpOn = NL.Misc and type(NL.Misc.IsThirdPerson) == "function" and NL.Misc.IsThirdPerson()
-    if Chams.ViewModel and not tpOn and not isAiming() then
+    if Chams.ViewModel and not tpOn and (not isAiming() or scopeRemovalEnabled()) then
         local ov = Workspace:FindFirstChild("OgView")
         local vg = ov and ov:FindFirstChild("ViewGun")
         if vg then
@@ -15977,6 +16010,7 @@ local function desiredChams()
 end
 
 local chamsActive = {} -- [model] = kind
+local chamsPropCache = {} -- [model] = last applied property key (skips redundant writes)
 
 local function ensureChamLight(model)
     local root
@@ -16066,6 +16100,7 @@ local function updateChams(now, force)
                 end)
                 if ok and created then
                     chamsHighlights[model] = created
+                    chamsPropCache[model] = nil
                 end
             end
         end
@@ -16140,33 +16175,43 @@ local function updateChams(now, force)
                     oT = 1 -- viewmodel outline removed
                     depthMode = Chams.ViewModelThroughWalls and Enum.HighlightDepthMode.AlwaysOnTop or Enum.HighlightDepthMode.Occluded
                 end
-                pcall(function()
-                    hl.FillColor = fillColor
-                    hl.OutlineColor = outColor
-                    hl.FillTransparency = fT
-                    hl.OutlineTransparency = oT
-                    hl.DepthMode = depthMode
-                    hl.Enabled = true
-                    hl.Adornee = model
-                end)
-            end
-            if kind == "body" and bodyGlow then
-                local light = ensureChamLight(model)
-                if light then
+                local lightOn = (kind == "body" and bodyGlow == true)
+                local lightBright = lightOn and math.clamp(glow * (2.5 + 4.5 * glowFactor), 0, 10) or 0
+                local propKey = tostring(kind) .. "|" .. tostring(fillColor) .. "|" .. tostring(outColor)
+                    .. "|" .. string.format("%.3f", fT) .. "|" .. string.format("%.3f", oT)
+                    .. "|" .. tostring(depthMode) .. "|" .. tostring(lightOn)
+                    .. "|" .. string.format("%.2f", lightBright) .. "|" .. string.format("%.2f", 5 + glow * 11)
+                    .. "|" .. tostring(hl.Enabled)
+                if force or chamsPropCache[model] ~= propKey then
+                    chamsPropCache[model] = propKey
                     pcall(function()
-                        light.Color = bodyFill
-                        light.Brightness = math.clamp(glow * (2.5 + 4.5 * glowFactor), 0, 10)
-                        light.Range = 5 + glow * 11
-                        light.Shadows = false
-                        light.Enabled = true
+                        hl.FillColor = fillColor
+                        hl.OutlineColor = outColor
+                        hl.FillTransparency = fT
+                        hl.OutlineTransparency = oT
+                        hl.DepthMode = depthMode
+                        hl.Enabled = true
+                        hl.Adornee = model
                     end)
-                end
-            else
-                local light = chamsLights[model]
-                if light then
-                    pcall(function()
-                        light.Enabled = false
-                    end)
+                    if lightOn then
+                        local light = ensureChamLight(model)
+                        if light then
+                            pcall(function()
+                                light.Color = bodyFill
+                                light.Brightness = lightBright
+                                light.Range = 5 + glow * 11
+                                light.Shadows = false
+                                light.Enabled = true
+                            end)
+                        end
+                    else
+                        local light = chamsLights[model]
+                        if light and light.Enabled then
+                            pcall(function()
+                                light.Enabled = false
+                            end)
+                        end
+                    end
                 end
             end
         end
@@ -16188,6 +16233,7 @@ end
 -- LocalTransparencyModifier so the cham fill/outline dominates; originals are
 -- restored when viewmodel chams / texture transparency are turned off.
 local function restoreVmTexPart(part, orig, keepLtm)
+    orig.key = nil
     if orig.sas then
         for _, sa in ipairs(orig.sas) do
             pcall(function()
@@ -16281,11 +16327,11 @@ local function applyViewmodelTexture()
     local tex = math.clamp(tonumber(Chams.ViewModelTexture) or 0, 0, 1)
     local tp = NL.Misc and type(NL.Misc.IsThirdPerson) == "function" and NL.Misc.IsThirdPerson()
     local aiming = isAiming()
-    local active = Chams.ViewModel and not aiming and not tp and (tex > 0.001 or mat ~= nil)
-    -- While scoped / ADS the game hides ViewGun (LTM = 1) and shows the 3D
-    -- scope eyepiece. Temporarily restore original materials but keep the saved
-    -- originals and leave LTM alone so we never force the hidden scope model
-    -- into the camera; when aim/tp ends we reapply chams and restore LTM.
+    local scopeRemoved = scopeRemovalEnabled()
+    -- When "remove game scope" is on, the gun stays visible while aiming (Misc
+    -- forces the ViewGun visible and hides only the OgSight scope model), so
+    -- viewmodel/weapon chams keep applying to every weapon during ADS too.
+    local active = Chams.ViewModel and not tp and (not aiming or scopeRemoved) and (tex > 0.001 or mat ~= nil)
     if not active then
         if next(vmTexSaved) ~= nil then
             local temporary = aiming or tp
@@ -16329,32 +16375,40 @@ local function applyViewmodelTexture()
         end
     end
     local useMat = mat ~= nil
+    local sight = (aiming and scopeRemoved) and vg:FindFirstChild("OgSight") or nil
+    local wantLtm = tex > 0.001 and tex or 0
+    local applyKey = tostring(matName) .. "|" .. string.format("%.3f", tex) .. "|"
+        .. (useMat and tostring(Chams.ViewModelColor) or "keep")
     for _, d in ipairs(vg:GetDescendants()) do
         if d:IsA("BasePart") then
-            local saved = ensureVmTexSaved(d)
-            -- SurfaceAppearance overrides Material/Color on MeshParts, so detach
-            -- it while a material override is selected and put it back for Keep.
-            for _, sa in ipairs(saved.sas) do
-                pcall(function()
-                    if useMat then
-                        if sa.Parent == d then
-                            sa.Parent = nil
-                        end
-                    elseif sa.Parent == nil then
-                        sa.Parent = d
-                    end
-                end)
-            end
-            pcall(function()
-                d.LocalTransparencyModifier = tex > 0.001 and tex or 0
-                if useMat then
-                    d.Material = mat
-                    d.Color = Chams.ViewModelColor
-                else
-                    d.Material = saved.mat
-                    d.Color = saved.color
+            if sight and d:IsDescendantOf(sight) then
+                -- Keep the 3D scope eyepiece hidden while scoped/ADS so it can
+                -- never block the camera, regardless of render-step order.
+                if d.LocalTransparencyModifier ~= 1 then
+                    d.LocalTransparencyModifier = 1
                 end
-            end)
+            else
+                local saved = ensureVmTexSaved(d)
+                if saved.key ~= applyKey then
+                    -- SurfaceAppearance overrides Material/Color on MeshParts, so detach
+                    -- it while a material override is selected and put it back for Keep.
+                    for _, sa in ipairs(saved.sas) do
+                        if useMat then
+                            if sa.Parent == d then
+                                sa.Parent = nil
+                            end
+                        elseif sa.Parent == nil then
+                            sa.Parent = d
+                        end
+                    end
+                    d.Material = useMat and mat or saved.mat
+                    d.Color = useMat and (Chams.ViewModelColor or saved.color) or saved.color
+                    saved.key = applyKey
+                end
+                if d.LocalTransparencyModifier ~= wantLtm then
+                    d.LocalTransparencyModifier = wantLtm
+                end
+            end
         end
     end
 end
@@ -16692,6 +16746,43 @@ end, 130, 260)
 ChamsSection:Label({ Name = "blinding chams: styles, pulse/strobe/rainbow, glow aura, through walls" })
 ChamsSection:Label({ Name = "viewmodel cham on ViewGun: color, fill and texture transparency" })
 
+-- Quick "player chams" toggle inside the Player ESP section too.
+do
+    local playerEspSection = nil
+    for _, sec in ipairs(OverlayPage.Sections or {}) do
+        if sec.Name == "Player ESP" then
+            playerEspSection = sec
+            break
+        end
+    end
+    if playerEspSection then
+        toggle(playerEspSection, "player chams", "nl_esp_playerchams", Chams.Enabled and Chams.Players == true, function(v)
+            local on = v == true
+            local setEnabled = Library.SetFlags["nl_chams_enabled"]
+            local setPlayers = Library.SetFlags["nl_chams_players"]
+            if on then
+                if not Chams.Enabled and type(setEnabled) == "function" then
+                    pcall(setEnabled, true)
+                elseif not Chams.Enabled then
+                    Chams.Enabled = true
+                end
+                if type(setPlayers) == "function" then
+                    pcall(setPlayers, true)
+                else
+                    Chams.Players = true
+                end
+            else
+                if type(setPlayers) == "function" then
+                    pcall(setPlayers, false)
+                else
+                    Chams.Players = false
+                end
+            end
+            updateChams(os.clock(), true)
+        end, "chams on players (turns on chams + players)")
+    end
+end
+
 ---------------------------------------------------------------------------
 -- BULLET TRACERS (rendered by Combat.lua, configured here)
 ---------------------------------------------------------------------------
@@ -16960,11 +17051,6 @@ if type(NL.RegisterHotkey) == "function" then
         return "ON"
     end, function()
         return Cross.Enabled
-    end)
-    NL.RegisterHotkey("Chams", function()
-        return Chams.Enabled and "ON" or "OFF"
-    end, function()
-        return Chams.Enabled
     end)
 end
 
@@ -18081,6 +18167,7 @@ local Move = {
     Bhop = false,
     BhopSpeed = 28,
     OmniSprint = false, -- sprint speed in every WASD direction without holding Shift
+    NoFall = false, -- cap falling speed below the game's fall damage threshold
 }
 
 local ThirdPerson = {
@@ -18090,12 +18177,87 @@ local ThirdPerson = {
     Height = 0.35,
     CS2Anim = true,
     NoScope = true, -- hide the game's scope overlay/reticle in third person
+    TweenZoom = true,   -- smooth zoom transition while scoping / ADS
+    ZoomTime = 0.18,    -- zoom tween duration (seconds-ish)
+    ZoomAmount = 0.25,  -- how much closer the camera moves when zoomed
 }
 
 local Inf = {
     Stamina = false,
     ArmStamina = false,
 }
+
+local NameChanger = {
+    Enabled = false,
+    Value = "",
+}
+local origIdentity = sharedEnv.__NeverlarpOriginalIdentity
+if type(origIdentity) ~= "table" then
+    origIdentity = {
+        name = LocalPlayer.Name,
+        display = LocalPlayer.DisplayName,
+        ogName = LocalPlayer:GetAttribute("OgName"),
+        ogNameFree = LocalPlayer:GetAttribute("OgNameFree"),
+    }
+    sharedEnv.__NeverlarpOriginalIdentity = origIdentity
+elseif origIdentity.ogName == nil and sharedEnv.__NeverlarpNameSpoofed ~= true then
+    origIdentity.ogName = LocalPlayer:GetAttribute("OgName")
+    origIdentity.ogNameFree = LocalPlayer:GetAttribute("OgNameFree")
+end
+
+local function restoreRealIdentity()
+    if LocalPlayer then
+        pcall(function()
+            LocalPlayer.Name = origIdentity.name
+        end)
+        pcall(function()
+            LocalPlayer.DisplayName = origIdentity.display
+        end)
+        pcall(function()
+            LocalPlayer:SetAttribute("OgName", origIdentity.ogName)
+        end)
+        pcall(function()
+            LocalPlayer:SetAttribute("OgNameFree", origIdentity.ogNameFree)
+        end)
+    end
+end
+
+local function applyNameChanger()
+    if not NameChanger.Enabled then
+        restoreRealIdentity()
+        return
+    end
+    local raw = tostring(NameChanger.Value or "")
+    raw = raw:gsub("^%s+", ""):gsub("%s+$", "")
+    if raw == "" then
+        restoreRealIdentity()
+        return
+    end
+    -- Force name: no uniqueness check, duplicates / existing names allowed.
+    pcall(function()
+        LocalPlayer.DisplayName = raw
+    end)
+    pcall(function()
+        LocalPlayer.Name = raw
+    end)
+    -- Game-specific in-game name (OgKit): nametags, scoreboard, kill feed and
+    -- the "YOUR NAME" screen read the OgName attribute. Force it locally too.
+    pcall(function()
+        LocalPlayer:SetAttribute("OgName", raw)
+    end)
+    pcall(function()
+        LocalPlayer:SetAttribute("OgNameFree", false)
+    end)
+end
+
+-- Make sure a previously spoofed name from an older run is restored on load.
+do
+    local stale = sharedEnv.__NeverlarpNameSpoofed
+    if stale == true then
+        restoreRealIdentity()
+        sharedEnv.__NeverlarpNameSpoofed = nil
+    end
+end
 
 local Tweaks = {
     NoBob = false,
@@ -18106,6 +18268,7 @@ local Tweaks = {
     InstantLean = false,
     InstantCrouch = false,
     InstantProne = false,
+    InstantAim = false, -- instant scope in / ADS
     JumpSight = false,
 }
 
@@ -18221,6 +18384,27 @@ local PeekState = { char = nil, root = nil, startY = nil, done = false }
 
 local function restoreFly()
     PeekState.char, PeekState.root, PeekState.startY, PeekState.done = nil, nil, nil, false
+end
+
+local function updateNoFall()
+    if not Move.NoFall then
+        return
+    end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+    if not (char and hum and root and hum.Health > 0) then
+        return
+    end
+    -- Game fall damage threshold is Body.FallSafe (~34.5 studs/s downward).
+    -- Cap terminal fall speed well below it so landing never registers damage.
+    local maxFall = 26
+    local v = root.AssemblyLinearVelocity
+    if v.Y < -maxFall then
+        pcall(function()
+            root.AssemblyLinearVelocity = Vector3.new(v.X, -maxFall, v.Z)
+        end)
+    end
 end
 
 local function updateFly(dt)
@@ -18486,6 +18670,106 @@ local function patchWeapons(prefix, fields)
     end
 end
 
+-- Some weapons (e.g. MDR) use resolved/cached runtime weapon-stat tables
+-- instead of the raw Config.Weapons entries. Patch those too while No Recoil
+-- is enabled, and restore them when it is switched off.
+local runtimeWeaponSaved = setmetatable({}, { __mode = "k" })
+local runtimeWeaponLastScan = 0
+local RECOIL_RUNTIME_FIELDS = {
+    "Climb", "Side", "ClimbFirst", "ClimbLevel",
+    "GunKickBack", "GunKickUp", "GunKickRoll",
+}
+local SPREAD_RUNTIME_FIELDS = {
+    "Cone", "SpreadAim", "SpreadHip", "SpreadMove", "SpreadAir",
+}
+
+local function patchRuntimeWeaponTable(t)
+    local saved = runtimeWeaponSaved[t]
+    if not saved then
+        saved = { fields = {}, punch = nil }
+        runtimeWeaponSaved[t] = saved
+    end
+    local function zeroField(field)
+        if type(t[field]) == "number" then
+            if saved.fields[field] == nil then
+                saved.fields[field] = t[field]
+            end
+            if t[field] ~= 0 then
+                t[field] = 0
+            end
+        end
+    end
+    if Tweaks.NoRecoil then
+        for _, f in ipairs(RECOIL_RUNTIME_FIELDS) do
+            zeroField(f)
+        end
+        if type(t.Punch) == "table" then
+            if not saved.punch then
+                saved.punch = {}
+                for k, v in pairs(t.Punch) do
+                    if type(v) == "number" then
+                        saved.punch[k] = v
+                    end
+                end
+            end
+            for k in pairs(saved.punch) do
+                if type(t.Punch[k]) == "number" and t.Punch[k] ~= 0 then
+                    t.Punch[k] = 0
+                end
+            end
+        end
+    end
+    if Tweaks.NoSpread then
+        for _, f in ipairs(SPREAD_RUNTIME_FIELDS) do
+            zeroField(f)
+        end
+    end
+end
+
+local function restoreRuntimeWeaponTables()
+    for t, saved in pairs(runtimeWeaponSaved) do
+        for f, v in pairs(saved.fields or {}) do
+            pcall(function()
+                t[f] = v
+            end)
+        end
+        if saved.punch and type(t.Punch) == "table" then
+            for k, v in pairs(saved.punch) do
+                pcall(function()
+                    t.Punch[k] = v
+                end)
+            end
+        end
+    end
+    runtimeWeaponSaved = setmetatable({}, { __mode = "k" })
+end
+
+-- Patch all resolved/cached weapon tables currently in memory.
+local function scanRuntimeWeaponTables(force)
+    if type(getgc) ~= "function" then
+        return
+    end
+    local now = os.clock()
+    if not force and now - runtimeWeaponLastScan < 1.5 then
+        return
+    end
+    runtimeWeaponLastScan = now
+    for _, g in ipairs(getgc(true)) do
+        if type(g) == "table" then
+            local ok, match = pcall(function()
+                return type(g.Climb) == "number"
+                    and type(g.Side) == "number"
+                    and type(g.GunKickBack) == "number"
+                    and type(g.RecoilFreq) == "number"
+                    and type(g.Rpm) == "number"
+            end)
+            if ok and match then
+                patchRuntimeWeaponTable(g)
+            end
+        end
+    end
+end
+
 local function applyTweaks()
     local view = OgConfig and OgConfig.View
     local camera = OgConfig and OgConfig.Camera
@@ -18611,14 +18895,19 @@ local function applyTweaks()
             Punch = "tree",
         })
         if type(view) == "table" then
-            for _, key in ipairs({ "AimPunch", "AimPunchSide", "AimKick", "AimKickUp", "AimKickRoll" }) do
+            for _, key in ipairs({ "AimPunch", "AimPunchSide", "AimKick", "AimKickUp", "AimKickRoll", "AimDrift" }) do
                 if type(view[key]) == "number" then
                     patchLeaf("recoil:view:" .. key, view, key, 0)
                 end
             end
         end
+        scanRuntimeWeaponTables(true)
     else
         restorePrefix("recoil:")
+        restoreRuntimeWeaponTables()
+        if Tweaks.NoSpread then
+            scanRuntimeWeaponTables(true)
+        end
     end
 
     -- No Spread: weapon cone / hip / aim / move / air spread
@@ -18627,8 +18916,13 @@ local function applyTweaks()
             Cone = "num", SpreadAim = "num", SpreadHip = "num",
             SpreadMove = "num", SpreadAir = "num",
         })
+        scanRuntimeWeaponTables(true)
     else
         restorePrefix("spread:")
+        restoreRuntimeWeaponTables()
+        if Tweaks.NoRecoil then
+            scanRuntimeWeaponTables(true)
+        end
     end
 
     -- Remove gun obstruction: only the raise pose offsets (View / Body / Jolt),
@@ -18729,6 +19023,83 @@ end
 local jumpSightOrig = nil
 local function jumpSightNoop()
     return false
+end
+
+local function isAdsInputHeld()
+    local key = OgConfig and OgConfig.Keys and OgConfig.Keys.Ads
+    local s = key ~= nil and tostring(key) or ""
+    if key == nil or s:find("MouseRightButton") or s:find("MouseButton2") then
+        return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+    end
+    if typeof(key) == "EnumItem" then
+        local ok, down = pcall(function()
+            return UserInputService:IsKeyDown(key)
+        end)
+        if ok then
+            return down == true
+        end
+    end
+    return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+end
+
+-- Instant aim (instant scope/ADS): snap the game's aim spring to 1 while ADS
+-- input is held and 0 on release, skipping the slow scope-in animation.
+local function updateInstantScope()
+    if not Tweaks.InstantAim then
+        return
+    end
+    local st = EngineState or findEngineState()
+    local u70 = st and st.u70
+    if not u70 then
+        return
+    end
+    local want = isAdsInputHeld() and 1 or 0
+    if u70.aim ~= want then
+        u70.aim = want
+    end
+    if u70.aimV ~= 0 then
+        u70.aimV = 0
+    end
+end
+
+-- Live recoil state reset: zero any residual camera/gun/punch recoil springs
+-- every frame while No Recoil is on, so weapons whose resolved stat tables
+-- weren't patched (and any kick added before patching) still have no recoil.
+local function updateNoRecoilLive()
+    if not Tweaks.NoRecoil then
+        return
+    end
+    local st = EngineState or findEngineState()
+    if not st then
+        return
+    end
+    local u70 = st.u70
+    if type(u70) == "table" then
+        for _, k in ipairs({
+            "rp", "rpv", "ry", "ryv",
+            "kY", "kYV", "kz", "kzV", "kp", "kpV", "kr", "krV",
+        }) do
+            if type(u70[k]) == "number" and u70[k] ~= 0 then
+                u70[k] = 0
+            end
+        end
+        if typeof(u70.j) == "Vector3" and u70.j.Magnitude > 0 then
+            u70.j = Vector3.new(0, 0, 0)
+        end
+        if typeof(u70.jv) == "Vector3" and u70.jv.Magnitude > 0 then
+            u70.jv = Vector3.new(0, 0, 0)
+        end
+    end
+    local u86 = st.u86
+    if type(u86) == "table" then
+        if typeof(u86.p) == "Vector3" and u86.p.Magnitude > 0 then
+            u86.p = Vector3.new(0, 0, 0)
+        end
+        if typeof(u86.v) == "Vector3" and u86.v.Magnitude > 0 then
+            u86.v = Vector3.new(0, 0, 0)
+        end
+    end
+    scanRuntimeWeaponTables(false)
 end
 
 local function applyEngineTweaks()
@@ -18932,6 +19303,8 @@ task.spawn(function()
     staminaPatchReady = ok and result ~= nil
 end)
 
+local staminaValidateAt = 0
+local staminaPatchValid = false
 local function applyStaminaPatch()
     if not (Inf.Stamina or Inf.ArmStamina) then
         return
@@ -18939,7 +19312,14 @@ local function applyStaminaPatch()
     if type(setupvalue) ~= "function" then
         return
     end
-    if not validatePatch(StaminaPatch) then
+    -- getupvalues() validation walks ~80 upvalues; cache it for 0.5s instead of
+    -- validating every single frame.
+    local now = os.clock()
+    if now - staminaValidateAt >= 0.5 then
+        staminaValidateAt = now
+        staminaPatchValid = validatePatch(StaminaPatch)
+    end
+    if not staminaPatchValid then
         return
     end
     local p = StaminaPatch
@@ -18977,6 +19357,7 @@ end
 
 local MiscPage = Window:Page({ Name = "Misc" })
 local MoveSection = MiscPage:Section({ Name = "Movement", Side = 1 })
+local NameSection = MiscPage:Section({ Name = "Force Name Changer", Side = 1 })
 local StaminaSection = MiscPage:Section({ Name = "Stamina", Side = 2 })
 local TweaksSection = MiscPage:Section({ Name = "Weapon Tweaks", Side = 2 })
 
@@ -19043,6 +19424,10 @@ slider(MoveSection, "jump power", "nl_move_jumppower", 10, 80, Move.JumpPower, 1
     Move.JumpPower = v
 end)
 
+toggle(MoveSection, "no fall damage", "nl_move_nofall", Move.NoFall, function(v)
+    Move.NoFall = v == true
+end, "caps fall speed below the game's fall damage threshold")
+
 toggle(MoveSection, "bunnyhop", "nl_move_bhop", Move.Bhop, function(v)
     Move.Bhop = v
 end)
@@ -19059,6 +19444,30 @@ MoveSection:Label({ Name = "omnisprint: sprint in all directions (back / side / 
 MoveSection:Label({ Name = "height peek (hold only): hold the key for a fast upward boost (max 3 studs), release to drop" })
 MoveSection:Label({ Name = "no anchoring / teleporting - shots at the peak register" })
 MoveSection:Label({ Name = "bunnyhop: hold Space + WASD - instant velocity turns / stops" })
+
+toggle(NameSection, "force name changer", "nl_fnc_enabled", NameChanger.Enabled, function(v)
+    NameChanger.Enabled = v == true
+    sharedEnv.__NeverlarpNameSpoofed = NameChanger.Enabled or nil
+    applyNameChanger()
+end, "changes your name to any text, even if someone already has it")
+
+NameSection:Textbox({
+    Name = "forced name",
+    Flag = "nl_fnc_name",
+    Default = "",
+    Placeholder = "any name (duplicates allowed)",
+    Finished = true,
+    Callback = function(v)
+        NameChanger.Value = tostring(v or "")
+        if NameChanger.Enabled then
+            applyNameChanger()
+        end
+    end,
+})
+
+NameSection:Label({ Name = "also forces the in-game OgName (name tags / scoreboard / YOUR NAME screen)" })
+NameSection:Label({ Name = "no uniqueness check - existing player names are allowed" })
+NameSection:Label({ Name = "applies locally; restored on off or unload" })
 
 toggle(StaminaSection, "infinite stamina", "nl_inf_stamina", Inf.Stamina, function(v)
     Inf.Stamina = v
@@ -19109,6 +19518,10 @@ toggle(TweaksSection, "instant prone", "nl_tweak_instantprone", Tweaks.InstantPr
     Tweaks.InstantProne = v
     applyTweaks()
 end)
+
+toggle(TweaksSection, "instant aim", "nl_tweak_instantaim", Tweaks.InstantAim, function(v)
+    Tweaks.InstantAim = v == true
+end, "instantly scopes in / ADS instead of the slow aim animation")
 
 toggle(TweaksSection, "jump sight", "nl_tweak_jumpsight", Tweaks.JumpSight, function(v)
     Tweaks.JumpSight = v
@@ -19773,9 +20186,7 @@ local function updateWeatherViewModel(folder, mode, camPos, dt, now)
                     d.off = Vector3.new(d.baseX * (0.6 + math.random() * 0.6), d.halfY, d.baseZ * (0.6 + math.random() * 0.6))
                 end
             end
-            pcall(function()
-                d.part.CFrame = CFrame.new(gp.CFrame:PointToWorldSpace(d.off))
-            end)
+            d.part.CFrame = CFrame.new(gp.CFrame:PointToWorldSpace(d.off))
         end
     end
 end
@@ -20177,15 +20588,11 @@ local function updateWeatherGround(dt, folder, camPos, mode, wantRain, wantSnow)
                 s.life -= dt
                 local t = 1 - math.max(s.life, 0) / s.maxLife
                 local diam = s.size0 + s.grow * t
-                pcall(function()
-                    s.part.Size = Vector3.new(0.035, diam, diam)
-                    s.part.Transparency = math.clamp(0.15 + t * 0.85, 0, 1)
-                end)
+                s.part.Size = Vector3.new(0.035, diam, diam)
+                s.part.Transparency = math.clamp(0.15 + t * 0.85, 0, 1)
                 if s.life <= 0 then
-                    pcall(function()
-                        s.part.Transparency = 1
-                        s.part.CFrame = CFrame.new(0, -500, 0)
-                    end)
+                    s.part.Transparency = 1
+                    s.part.CFrame = CFrame.new(0, -500, 0)
                 end
             end
         end
@@ -20199,15 +20606,11 @@ local function updateWeatherGround(dt, folder, camPos, mode, wantRain, wantSnow)
                 d.y += d.vy * dt
                 d.z += d.vz * dt
                 local t = 1 - math.max(d.life, 0) / d.maxLife
-                pcall(function()
-                    d.part.CFrame = CFrame.new(d.x, d.y, d.z)
-                    d.part.Transparency = math.clamp(t * 0.95, 0, 1)
-                end)
+                d.part.CFrame = CFrame.new(d.x, d.y, d.z)
+                d.part.Transparency = math.clamp(t * 0.95, 0, 1)
                 if d.life <= 0 then
-                    pcall(function()
-                        d.part.Transparency = 1
-                        d.part.CFrame = CFrame.new(0, -500, 0)
-                    end)
+                    d.part.Transparency = 1
+                    d.part.CFrame = CFrame.new(0, -500, 0)
                 end
             end
         end
@@ -20300,9 +20703,7 @@ local function updateWeather(dt, now)
             wrapWeatherPos(d, camPos, d.span)
             local c = Vector3.new(d.x, d.y, d.z)
             local dir = Vector3.new(d.wind * 0.04, -d.speed, 0).Unit
-            pcall(function()
-                d.part.CFrame = CFrame.lookAt(c, c + dir)
-            end)
+            d.part.CFrame = CFrame.lookAt(c, c + dir)
         end
     end
     if wantSnow and WeatherState.snow then
@@ -20312,12 +20713,16 @@ local function updateWeather(dt, now)
             d.x = d.x + math.sin(d.drift) * d.driftAmp * dt
             d.z = d.z + math.cos(d.drift * 0.7) * d.driftAmp * 0.5 * dt
             wrapWeatherPos(d, camPos, d.span)
-            pcall(function()
-                d.part.CFrame = CFrame.new(d.x, d.y, d.z)
-            end)
+            d.part.CFrame = CFrame.new(d.x, d.y, d.z)
         end
     end
-    updateWeatherGround(dt, folder, camPos, mode, wantRain, wantSnow)
+    -- Ground effects update at 30 Hz (timers use accumulated dt) to save work.
+    WeatherState.groundAcc = (WeatherState.groundAcc or 0) + dt
+    if WeatherState.groundAcc >= 1 / 30 then
+        local gdt = WeatherState.groundAcc
+        WeatherState.groundAcc = 0
+        updateWeatherGround(gdt, folder, camPos, mode, wantRain, wantSnow)
+    end
     updateWeatherViewModel(folder, mode, camPos, dt, now)
 
     -- Thunderstorm: world-space lightning flash from an invisible light part
@@ -20334,9 +20739,7 @@ local function updateWeather(dt, now)
             WeatherState.flashLight = l
         end
         if WeatherState.flashPart then
-            pcall(function()
-                WeatherState.flashPart.CFrame = CFrame.new(camPos + Vector3.new(0, 14, 0))
-            end)
+            WeatherState.flashPart.CFrame = CFrame.new(camPos + Vector3.new(0, 14, 0))
         end
         if now >= WeatherState.nextFlash then
             WeatherState.flashUntil = now + 0.16
@@ -20618,6 +21021,8 @@ local TP = {
     scopeGuiEnabled = true,
     reticleFrame = nil,
     reticleVisible = true,
+    hiddenSight = nil,
+    adsSm = 0,
     lastT = nil,
     active = false,
     steppedConn = nil,
@@ -20680,9 +21085,23 @@ local function tpRestoreGameScope()
     tpSetGameScopeHidden(false, false)
 end
 
+local function tpReleaseHiddenSight()
+    if TP.hiddenSight then
+        for part in pairs(TP.hiddenSight) do
+            pcall(function()
+                if part.Parent then
+                    part.LocalTransparencyModifier = 0
+                end
+            end)
+        end
+        TP.hiddenSight = nil
+    end
+end
+
 local function tpUpdateGameScopeSuppression()
     if ThirdPerson.NoScope == false then
         tpRestoreGameScope()
+        tpReleaseHiddenSight()
         return
     end
     local aim = 0
@@ -20693,6 +21112,61 @@ local function tpUpdateGameScopeSuppression()
     -- Always suppress the dark scope overlay; hide the game's red reticle
     -- while scoped or in third person (custom crosshair / -I- reticle is shown).
     tpSetGameScopeHidden(true, ThirdPerson.Enabled == true or aim > 0.05)
+
+    -- With the game scope removed, the game's own ADS would hide the whole
+    -- ViewGun (leaving empty hands). Keep the first-person gun + arms visible
+    -- while aiming, but hide the 3D scope/OgSight model so its eyepiece cannot
+    -- block the camera (no black ball).
+    if ThirdPerson.NoScope ~= false and not ThirdPerson.Enabled and aim > 0.05 then
+        local ov = Workspace:FindFirstChild("OgView")
+        if ov then
+            local vg = ov:FindFirstChild("ViewGun")
+            if vg then
+                local sight = vg:FindFirstChild("OgSight")
+                if sight and not TP.hiddenSight then
+                    TP.hiddenSight = setmetatable({}, { __mode = "k" })
+                end
+                for _, p in ipairs(vg:GetDescendants()) do
+                    if p:IsA("BasePart") then
+                        if sight and p:IsDescendantOf(sight) then
+                            if TP.hiddenSight then
+                                TP.hiddenSight[p] = true
+                            end
+                            if p.LocalTransparencyModifier ~= 1 then
+                                pcall(function()
+                                    p.LocalTransparencyModifier = 1
+                                end)
+                            end
+                        elseif p.LocalTransparencyModifier > 0 then
+                            pcall(function()
+                                p.LocalTransparencyModifier = 0
+                            end)
+                        end
+                    end
+                end
+            end
+            for _, c in ipairs(ov:GetChildren()) do
+                if c ~= vg then
+                    if c:IsA("BasePart") then
+                        if c.LocalTransparencyModifier > 0 then
+                            pcall(function()
+                                c.LocalTransparencyModifier = 0
+                            end)
+                        end
+                    end
+                    for _, p in ipairs(c:GetDescendants()) do
+                        if p:IsA("BasePart") and p.LocalTransparencyModifier > 0 then
+                            pcall(function()
+                                p.LocalTransparencyModifier = 0
+                            end)
+                        end
+                    end
+                end
+            end
+        end
+    else
+        tpReleaseHiddenSight()
+    end
 end
 
 local function tpRestoreAnim()
@@ -21027,6 +21501,7 @@ end
 
 local function updateThirdPerson()
     pcall(tpUpdateGameScopeSuppression)
+    pcall(updateInstantScope)
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
@@ -21045,6 +21520,7 @@ local function updateThirdPerson()
             TP.speedSm, TP.phase, TP.lastT = 0, 0, nil
             TP.crouchSm, TP.proneSm, TP.airSm, TP.landSm, TP.aimSm = 0, 0, 0, 0, 0
             TP.reloadSm, TP.equipSm, TP.fallVel = 0, 0, 0
+            TP.adsSm = 0
             TP.wasGrounded = true
         end
         return
@@ -21060,10 +21536,21 @@ local function updateThirdPerson()
     if st and st.u70 then
         aim = tonumber(st.u70.aim) or 0
     end
+    -- Tween zoom: smooth the ADS/scope zoom amount so the camera glides in and
+    -- out instead of snapping when scoping. Disabled -> use raw aim instantly.
+    local adsTarget = math.clamp(aim, 0, 1)
+    if ThirdPerson.TweenZoom ~= false then
+        local tweenTime = math.clamp(tonumber(ThirdPerson.ZoomTime) or 0.18, 0.02, 1)
+        local rate = 3.2 / tweenTime
+        local alpha = 1 - math.exp(-dt * rate)
+        TP.adsSm = TP.adsSm + (adsTarget - TP.adsSm) * alpha
+    else
+        TP.adsSm = adsTarget
+    end
+    local ads = math.clamp(TP.adsSm, 0, 1)
     -- Third person stays third person even while scoping / ADS: keep the body
     -- visible, hide the first-person viewmodel and keep the over-the-shoulder
     -- camera converging on the real aim point so the crosshair stays on target.
-    local ads = math.clamp(aim, 0, 1)
     tpApplyVisibility(char, true, true, false)
 
     local base = cam.CFrame
@@ -21074,7 +21561,8 @@ local function updateThirdPerson()
     end
     -- ADS nudges the camera slightly closer / more centered (Rivals-style
     -- over-the-shoulder scope) while remaining in third person.
-    local adsTight = 1 - ads * 0.18
+    local zoomAmount = math.clamp(tonumber(ThirdPerson.ZoomAmount) or 0.25, 0, 0.6)
+    local adsTight = 1 - ads * zoomAmount
     local dist = math.clamp(tonumber(ThirdPerson.Distance) or 4.5, 0.5, 20) * adsTight
     local side = math.clamp(tonumber(ThirdPerson.Side) or 0.7, -4, 4) * (1 - ads * 0.35)
     local height = math.clamp(tonumber(ThirdPerson.Height) or 0.35, -3, 4) * (1 - ads * 0.08)
@@ -21162,6 +21650,15 @@ end)
 toggle(TPSection, "cs2 animations", "nl_move_tp_anim", ThirdPerson.CS2Anim, function(v)
     ThirdPerson.CS2Anim = v == true
 end)
+toggle(TPSection, "tween zoom", "nl_move_tp_tweenzoom", ThirdPerson.TweenZoom, function(v)
+    ThirdPerson.TweenZoom = v == true
+end, "smoothly tweens the camera zoom in / out while scoping or ADS")
+slider(TPSection, "zoom amount", "nl_move_tp_zoom", 0, 0.6, ThirdPerson.ZoomAmount, 0.05, "", function(v)
+    ThirdPerson.ZoomAmount = v
+end)
+slider(TPSection, "zoom tween time", "nl_move_tp_zoomtime", 0.05, 0.6, ThirdPerson.ZoomTime, 0.01, " s", function(v)
+    ThirdPerson.ZoomTime = v
+end)
 TPSection:Label({ Name = "uses your real character model, hides the first-person viewmodel" })
 TPSection:Label({ Name = "cs2-style held-gun arms, run / jump / crouch body animation" })
 TPSection:Label({ Name = "third person stays active while scoping; custom reticle stays visible" })
@@ -21177,6 +21674,8 @@ local function onRender(dt)
     end
     pcall(updateNoclip)
     pcall(updateFly, dt or (1 / 60))
+    pcall(updateNoFall)
+    pcall(updateNoRecoilLive)
     pcall(updateOmniSprint)
     pcall(updateBhop)
     pcall(updateWeather, dt or (1 / 60), os.clock())
@@ -21184,7 +21683,6 @@ local function onRender(dt)
     pcall(updateAutoRejoin)
     pcall(applyStaminaPatch)
     pcall(healEngineNaN)
-    pcall(tpUpdateGameScopeSuppression)
     pcall(applyEngineTweaks)
 end
 
@@ -21196,6 +21694,10 @@ local function cleanupMisc()
     Move.Fly = false
     Move.Bhop = false
     Move.OmniSprint = false
+    Move.NoFall = false
+    NameChanger.Enabled = false
+    sharedEnv.__NeverlarpNameSpoofed = nil
+    pcall(restoreRealIdentity)
     ThirdPerson.Enabled = false
     pcall(updateThirdPerson)
     pcall(tpRestoreGameScope)
@@ -21210,8 +21712,9 @@ local function cleanupMisc()
     end
     Inf.Stamina = false
     Inf.ArmStamina = false
-    Tweaks.NoBob, Tweaks.NoSway, Tweaks.NoRecoil, Tweaks.NoSpread, Tweaks.NoObstruction, Tweaks.InstantLean, Tweaks.InstantCrouch, Tweaks.InstantProne, Tweaks.JumpSight =
-        false, false, false, false, false, false, false, false, false
+    Tweaks.NoBob, Tweaks.NoSway, Tweaks.NoRecoil, Tweaks.NoSpread, Tweaks.NoObstruction, Tweaks.InstantLean, Tweaks.InstantCrouch, Tweaks.InstantProne, Tweaks.InstantAim, Tweaks.JumpSight =
+        false, false, false, false, false, false, false, false, false, false
+    pcall(restoreRuntimeWeaponTables)
     if jumpSightOrig and EngineState and EngineState.u64 then
         pcall(function()
             EngineState.u64.inAir = jumpSightOrig
@@ -21701,7 +22204,7 @@ local BUNDLED_DEFAULTS = {
     ["nl_aim_fovcircle"] = false,
     ["nl_aim_fovcolor"] = { ["Color"] = "#ffffff", ["Alpha"] = 1 },
     ["nl_aim_fovcolor_Dropdown"] = "HEX",
-    ["nl_aim_instant"] = false,
+    ["nl_tweak_instantaim"] = false,
     ["nl_aim_key"] = { ["Key"] = "Enum.KeyCode.Backspace", ["Mode"] = "Hold" },
     ["nl_aim_maxdist"] = 600,
     ["nl_aim_part"] = "Head",
