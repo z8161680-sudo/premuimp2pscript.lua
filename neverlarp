@@ -14023,6 +14023,19 @@ local hum = char and char:FindFirstChildOfClass("Humanoid")
 if not (root and hum and cam and hum.Health > 0) then
 return
 end
+local misc = NL.Misc
+if misc and type(misc.Move) == "table" and misc.Move.Noclip == true then
+aaAppliedYaw = nil
+aaLastUpdate = nil
+if shotWindow then
+root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, aaShotYaw, 0)
+else
+local lookNow = cam.CFrame.LookVector
+local camYawNow = math.atan2(lookNow.X, -lookNow.Z)
+root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, camYawNow, 0)
+end
+return
+end
 if shotWindow then
 aaAppliedYaw = aaShotYaw
 aaLastAt = now
@@ -14039,7 +14052,6 @@ aaLastUpdate = now
 local look = cam.CFrame.LookVector
 local camYaw = math.atan2(look.X, -look.Z)
 local aimAmt = 0
-local misc = NL.Misc
 if misc and type(misc.GetAimAmount) == "function" then
 local okAim, readAim = pcall(misc.GetAimAmount)
 if okAim and type(readAim) == "number" then
