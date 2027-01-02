@@ -8372,6 +8372,7 @@ TeamCheck = true,
 PartyCheck = true,
 MaxDistance = 500,
 TextSize = 14,
+Compact = false,
 EspLook = "Vergil",
 BoxStyle = "Full",
 BoxFill = false,
@@ -9137,10 +9138,15 @@ entry.smoothW += (targetW - entry.smoothW) * 0.5
 entry.smoothH += (targetH - entry.smoothH) * 0.5
 local boxW = math.max(entry.smoothW, 10)
 local boxH = math.max(entry.smoothH, 10)
+local compact = Visuals.Compact == true
 local baseText = tonumber(Visuals.TextSize) or 14
 local minText = math.clamp(math.floor(baseText * (0.58 + 0.34 * farStep) + 0.5), 9, 20)
 local text = math.clamp(math.floor(baseText * (boxH / 95) + 0.5), minText, 20)
-local pad = text + 4
+if compact then
+text = math.max(8, math.floor(text * 0.9 + 0.5))
+end
+local pad = text + (compact and 2 or 4)
+local labelGap = compact and 1 or 2
 local boxPx = math.floor(boxH + 0.5)
 local toolName
 if now - (entry.weaponAt or 0) >= 0.35 then
@@ -9169,7 +9175,7 @@ else
 table.insert(info, tostring(d) .. " studs")
 end
 end
-if armorOn and (armorHead > 0 or armorBody > 0) then
+if (not compact) and armorOn and (armorHead > 0 or armorBody > 0) then
 local ar = {}
 if armorHead > 0 then
 ar[#ar + 1] = "HELM " .. (armorHead > 1 and tostring(math.floor(armorHead + 0.5)) or "ON")
@@ -9182,7 +9188,18 @@ end
 local infoStr = table.concat(info, "  |  ")
 local infoLines = 1
 local infoText, weaponText, weaponVisible
-if vergil then
+if compact then
+local cp = {}
+if showWeaponText then
+cp[#cp + 1] = toolName
+end
+if infoStr ~= "" then
+cp[#cp + 1] = infoStr
+end
+infoText = table.concat(cp, "  |  ")
+weaponVisible = false
+weaponText = ""
+elseif vergil then
 if showWeaponText and infoStr ~= "" then
 infoText = toolName .. "\n" .. infoStr
 infoLines = 2
@@ -9210,9 +9227,9 @@ if entry.lastWeaponVisible ~= weaponVisible then
 entry.lastWeaponVisible = weaponVisible
 entry.weaponLabel.Visible = weaponVisible
 end
-local weaponRows = (not vergil and showWeaponText) and 1 or 0
+local weaponRows = ((not compact) and (not vergil) and showWeaponText) and 1 or 0
 local guiW = math.floor(boxW + 0.5)
-local guiH = pad + boxPx + 2 + pad * (infoLines + weaponRows)
+local guiH = pad + boxPx + labelGap + pad * (infoLines + weaponRows)
 if entry.lastGuiW ~= guiW or entry.lastGuiH ~= guiH then
 entry.lastGuiW, entry.lastGuiH = guiW, guiH
 entry.gui.Size = UDim2.fromOffset(guiW, guiH)
@@ -9251,7 +9268,7 @@ local labelX = math.floor((guiW - labelW) * 0.5)
 if entry.lastTextMetric ~= text or entry.lastBoxPx ~= boxPx
 or entry.lastInfoLines ~= infoLines or entry.lastWeaponRows ~= weaponRows
 or entry.lastVergil ~= vergil or entry.lastFarStep ~= farStep
-or entry.lastLabelW ~= labelW then
+or entry.lastLabelW ~= labelW or entry.lastCompact ~= compact then
 entry.lastTextMetric = text
 entry.lastBoxPx = boxPx
 entry.lastInfoLines = infoLines
@@ -9259,6 +9276,7 @@ entry.lastWeaponRows = weaponRows
 entry.lastVergil = vergil
 entry.lastFarStep = farStep
 entry.lastLabelW = labelW
+entry.lastCompact = compact
 entry.nameLabel.TextSize = text
 entry.nameLabel.Size = UDim2.fromOffset(labelW, pad)
 entry.nameLabel.Position = UDim2.new(0, labelX, 0, 0)
@@ -9267,19 +9285,19 @@ entry.box.Size = UDim2.new(1, 0, 0, boxPx)
 entry.infoLabel.TextSize = text
 entry.infoLabel.TextYAlignment = vergil and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center
 entry.infoLabel.Size = UDim2.fromOffset(labelW, pad * infoLines)
-entry.infoLabel.Position = UDim2.new(0, labelX, 0, pad + boxPx + 2)
+entry.infoLabel.Position = UDim2.new(0, labelX, 0, pad + boxPx + labelGap)
 entry.weaponLabel.TextSize = text
 entry.weaponLabel.Size = UDim2.fromOffset(labelW, pad)
-entry.weaponLabel.Position = UDim2.new(0, labelX, 0, pad + boxPx + 2 + pad * infoLines)
+entry.weaponLabel.Position = UDim2.new(0, labelX, 0, pad + boxPx + labelGap + pad * infoLines)
 local strokeT = 0.45 - 0.30 * farStep
 entry.nameLabel.TextStrokeTransparency = strokeT
 entry.infoLabel.TextStrokeTransparency = strokeT
 entry.weaponLabel.TextStrokeTransparency = strokeT
 end
-local showHelmet = armorOn and armorHead > 0
-local showVest = armorOn and armorBody > 0
-local showRig = armorOn and rigGear ~= nil
-local showPack = armorOn and packGear ~= nil
+local showHelmet = armorOn and armorHead > 0 and not compact
+local showVest = armorOn and armorBody > 0 and not compact
+local showRig = armorOn and rigGear ~= nil and not compact
+local showPack = armorOn and packGear ~= nil and not compact
 local iconY = pad
 if entry.helmetVisible ~= showHelmet then
 entry.helmetVisible = showHelmet
@@ -9914,6 +9932,9 @@ end)
 slider(EspSection, "text size", "nl_esp_textsize", 8, 18, Visuals.TextSize, 1, "", function(v)
 Visuals.TextSize = v
 end)
+toggle(EspSection, "compact mode", "nl_esp_compact", Visuals.Compact, function(v)
+Visuals.Compact = v == true
+end, "condensed ESP: tighter padding, one merged info line, no armor icons")
 toggle(AISection, "ai esp", "nl_ai_enabled", AI.Enabled, function(v)
 AI.Enabled = v
 if not v then clearAI() end
@@ -10290,6 +10311,7 @@ end
 local rainbow = Visuals.Rainbow and Color3.fromHSV((now * Visuals.RainbowSpeed) % 1, 0.62, 1) or nil
 local accent = rainbow or Visuals.EnemyColor
 local vergil = Visuals.EspLook == "Vergil"
+local compact = Visuals.Compact == true
 local nameSize = math.clamp(math.floor(Visuals.TextSize or 14), 10, 17)
 local lineSize = math.clamp(math.floor((Visuals.TextSize or 14) - 2), 8, 13)
 local showCorners = Visuals.Boxes and Visuals.BoxStyle == "Corners"
@@ -10325,8 +10347,9 @@ corner.frame.Size = UDim2.new(0, 1, cornerFrac, 0)
 end
 end
 local armorOn = Visuals.Armor == true
-pv.helmet.Visible = armorOn
-pv.vest.Visible = armorOn
+local showIcons = armorOn and not compact
+pv.helmet.Visible = showIcons
+pv.vest.Visible = showIcons
 pv.helmet.Position = UDim2.fromOffset(42, 78)
 pv.vest.Position = UDim2.fromOffset(42, 98)
 for _, part in ipairs(pv.helmetParts or {}) do
@@ -10348,23 +10371,37 @@ end
 if weaponName == "" then
 weaponName = "M4A1-S"
 end
+local distText = (Visuals.DistanceUnit == "Meters")
+and string.format("%.1fm", 24 * CONFIG.MeterPerStud) or "24 studs"
 pv.name.Text = displayName .. (Visuals.StatusFlags and "  [VIS]" or "")
 pv.name.TextColor3 = nameColor
 pv.name.TextSize = nameSize
 pv.name.Visible = Visuals.Names == true
-pv.distance.Text = (Visuals.DistanceUnit == "Meters")
-and string.format("%.1fm", 24 * CONFIG.MeterPerStud) or "24 studs"
-pv.distance.TextColor3 = infoColor
-pv.distance.TextSize = lineSize
+if compact then
+local parts = {}
+if Visuals.Weapon == true then
+parts[#parts + 1] = weaponName
+end
+if Visuals.Distance == true then
+parts[#parts + 1] = distText
+end
+pv.distance.Text = table.concat(parts, "  |  ")
+pv.distance.Visible = #parts > 0
+pv.weapon.Visible = false
+else
+pv.distance.Text = distText
 pv.distance.Visible = Visuals.Distance == true
 pv.weapon.Text = weaponName
+pv.weapon.Visible = Visuals.Weapon == true
+end
+pv.distance.TextColor3 = infoColor
+pv.distance.TextSize = lineSize
 pv.weapon.TextColor3 = infoColor
 pv.weapon.TextSize = lineSize
-pv.weapon.Visible = Visuals.Weapon == true
 pv.info.Text = "HELM 40  VEST 60"
 pv.info.TextColor3 = infoColor
 pv.info.TextSize = lineSize
-pv.info.Visible = armorOn
+pv.info.Visible = showIcons
 setEspFont(pv.name, Visuals.EspLook)
 setEspFont(pv.distance, Visuals.EspLook)
 setEspFont(pv.weapon, Visuals.EspLook)
@@ -10384,6 +10421,7 @@ end)
 local InfoCfg = {
 Enabled = false,
 Width = 252,
+Size = 100,
 X = 24,
 Y = 120,
 }
@@ -10505,6 +10543,46 @@ lbl.Visible = false
 lbl.LayoutOrder = i
 lbl.Parent = infoLineHolder
 infoLines[i] = lbl
+end
+local infoLayoutScale = nil
+local infoLayoutLines = nil
+local function applyInfoLayout(lineCount, scale)
+scale = math.clamp(tonumber(scale) or 1, 0.7, 1.6)
+lineCount = math.max(1, math.floor(tonumber(lineCount) or 1))
+if infoLayoutScale == scale and infoLayoutLines == lineCount then
+return
+end
+infoLayoutScale = scale
+infoLayoutLines = lineCount
+local width = math.max(170, math.floor(InfoCfg.Width * scale + 0.5))
+local padX = math.max(8, math.floor(12 * scale + 0.5))
+local headerTop = math.max(5, math.floor(8 * scale + 0.5))
+local nameSize = math.max(10, math.floor(15 * scale + 0.5))
+local avatarSize = math.max(26, math.floor(42 * scale + 0.5))
+local avatarInset = math.max(6, math.floor(12 * scale + 0.5))
+local lineTop = math.max(22, math.floor(30 * scale + 0.5))
+local lineText = math.max(9, math.floor(13 * scale + 0.5))
+local lineH = math.max(11, math.floor(15 * scale + 0.5))
+local linePad = math.max(1, math.floor(2 * scale + 0.5))
+local bottomPad = math.max(4, math.floor(8 * scale + 0.5))
+local height = lineTop + lineCount * lineH + math.max(0, lineCount - 1) * linePad + bottomPad
+infoRoot.Size = UDim2.fromOffset(width, height)
+infoName.Position = UDim2.fromOffset(padX, headerTop)
+infoName.TextSize = nameSize
+infoName.Size = UDim2.new(1, -(padX * 2 + avatarSize + avatarInset), 0, nameSize + 5)
+infoAvatar.Position = UDim2.new(1, -(avatarInset + avatarSize), 0, headerTop)
+infoAvatar.Size = UDim2.fromOffset(avatarSize, avatarSize)
+infoAvatarTag.TextSize = math.max(10, math.floor(16 * scale + 0.5))
+infoLineHolder.Position = UDim2.fromOffset(padX, lineTop)
+infoLineHolder.Size = UDim2.new(1, -(padX * 2), 1, -(lineTop + bottomPad))
+infoLayout.Padding = UDim.new(0, linePad)
+for i = 1, INFO_MAX_LINES do
+local lbl = infoLines[i]
+if lbl then
+lbl.Size = UDim2.new(1, 0, 0, lineH)
+lbl.TextSize = lineText
+end
+end
 end
 local infoDrag = { active = false, ox = 0, oy = 0 }
 infoRoot.InputBegan:Connect(function(input)
@@ -11173,14 +11251,18 @@ else
 lbl.Visible = false
 end
 end
-local height = 38 + math.max(1, #lines) * 17
-infoRoot.Size = UDim2.fromOffset(InfoCfg.Width, height)
 end
+local scale = math.clamp(tonumber(InfoCfg.Size) or 100, 70, 160) / 100
+applyInfoLayout(math.max(1, #lines), scale)
 end
 local InfoSection = VisualsPage:Section({ Name = "Player Info", Side = 3 })
 toggle(InfoSection, "player info", "nl_info_enabled", InfoCfg.Enabled, function(v)
 InfoCfg.Enabled = v
 refreshPlayerInfo(os.clock())
+end)
+slider(InfoSection, "player info size", "nl_info_size", 70, 160, InfoCfg.Size, 5, "%", function(v)
+InfoCfg.Size = math.clamp(tonumber(v) or 100, 70, 160)
+applyInfoLayout(infoLayoutLines or math.max(1, #infoLinesCache), InfoCfg.Size / 100)
 end)
 InfoSection:Label({ Name = "look at a player to inspect them: account age, visible/hidden, health, gear, weapon, distance" })
 InfoSection:Label({ Name = "when not looking at anyone it shows your own inventory / ammo" })
@@ -22343,6 +22425,7 @@ local BUNDLED_DEFAULTS = {
 ["nl_esp_box_style"] = "Full",
 ["nl_esp_box_thickness"] = 1,
 ["nl_esp_boxes"] = false,
+["nl_esp_compact"] = false,
 ["nl_esp_corner_length"] = 30,
 ["nl_esp_distance"] = false,
 ["nl_esp_distance_max"] = 500,
@@ -22389,6 +22472,7 @@ local BUNDLED_DEFAULTS = {
 ["nl_extract_maxdist"] = 800,
 ["nl_inf_arm_stamina"] = false,
 ["nl_inf_stamina"] = false,
+["nl_info_size"] = 100,
 ["nl_keyfinder_color"] = { ["Color"] = "#78dcff", ["Alpha"] = 1 },
 ["nl_keyfinder_color_Dropdown"] = "HEX",
 ["nl_keyfinder_distance"] = true,
