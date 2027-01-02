@@ -20535,6 +20535,7 @@ OgPose = p
 end
 end
 local StaminaMax = (OgConfig and OgConfig.Stamina and tonumber(OgConfig.Stamina.Max)) or 100
+local NOCLIP_SLOW_SPEED = 5
 local NoclipState = {
 char = nil,
 parts = {},
@@ -20630,10 +20631,7 @@ local delta = root.Position - prevPos
 local actual = Vector3.new(delta.X, 0, delta.Z).Magnitude
 local vel = root.AssemblyLinearVelocity
 local horizVel = Vector3.new(vel.X, 0, vel.Z).Magnitude
-local speed = math.clamp(
-math.max(tonumber(hum.WalkSpeed) or 0, horizVel, tonumber(Move.BhopSpeed) or 0, 16),
-12, 30
-)
+local speed = NOCLIP_SLOW_SPEED
 local expected = speed * stepDt
 if actual < expected * 0.55 then
 NoclipState.blockedFrames += 1
@@ -20818,6 +20816,29 @@ if stopped then
 return
 end
 updateBhop()
+end)
+local NOCLIP_SLOW_BIND = "NeverlarpNoclipSlow"
+pcall(function()
+RunService:UnbindFromRenderStep(NOCLIP_SLOW_BIND)
+end)
+RunService:BindToRenderStep(NOCLIP_SLOW_BIND, Enum.RenderPriority.Last.Value, function()
+if stopped or not Move.Noclip then
+return
+end
+local char, hum, root = getLocalRig()
+if not (hum and root and hum.Health > 0 and not root.Anchored) then
+return
+end
+if hum.WalkSpeed > NOCLIP_SLOW_SPEED then
+hum.WalkSpeed = NOCLIP_SLOW_SPEED
+end
+local v = root.AssemblyLinearVelocity
+local horiz = Vector3.new(v.X, 0, v.Z)
+local mag = horiz.Magnitude
+if mag > NOCLIP_SLOW_SPEED then
+local scaled = horiz * (NOCLIP_SLOW_SPEED / mag)
+root.AssemblyLinearVelocity = Vector3.new(scaled.X, v.Y, scaled.Z)
+end
 end)
 local function updateOmniSprint()
 if not Move.OmniSprint then
@@ -21853,6 +21874,7 @@ applyMobileShooting()
 end, "shoot while running / sprinting: keeps sprint speed while firing and removes the sprint fire delay")
 MoveSection:Label({ Name = "omnisprint: sprint in all directions (back / side / diagonal)" })
 MoveSection:Label({ Name = "mobile shooting: fire while sprinting at full run speed" })
+MoveSection:Label({ Name = "noclip slows your movement to 5 studs/s while active" })
 MoveSection:Label({ Name = "height peek (hold only): hold the key for a fast upward boost (max 3 studs), release to drop" })
 MoveSection:Label({ Name = "no anchoring / teleporting - shots at the peak register" })
 MoveSection:Label({ Name = "bunnyhop: hold Space + WASD - instant velocity turns / stops" })
@@ -24303,6 +24325,9 @@ pcall(restoreSkybox)
 pcall(setNoGrass, false)
 pcall(setLowGFX, false)
 pcall(restoreNoclip)
+pcall(function()
+RunService:UnbindFromRenderStep(NOCLIP_SLOW_BIND)
+end)
 pcall(restoreFly)
 for _, prefix in ipairs({ "bob:", "sway:", "recoil:", "spread:", "obstruct:", "lean:", "crouch:", "prone:" }) do
 pcall(restorePrefix, prefix)
