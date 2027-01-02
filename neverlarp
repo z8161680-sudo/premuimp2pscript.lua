@@ -14712,13 +14712,14 @@ fovOrbitPools = makeOrbitPools()
 silentOrbitPools = makeOrbitPools()
 end
 local FOV_THICKNESS_SCALE = 0.5
+local SILENT_FOV_THICKNESS_SCALE = 0.25
 local FOV_SHADOW_MULT = 2.5
-local function fovRingThickness(value, shadow)
-local base = math.clamp(tonumber(value) or 2, 0.25, 12) * FOV_THICKNESS_SCALE
+local function fovRingThickness(value, shadow, scale)
+local base = math.clamp(tonumber(value) or 2, 0.25, 12) * (scale or FOV_THICKNESS_SCALE)
 if shadow == true then
 base = base * FOV_SHADOW_MULT
 end
-return math.clamp(base, 0.2, 24)
+return math.clamp(base, 0.1, 24)
 end
 local function updateSilentFovCircle()
 if not silentCircle then
@@ -14737,7 +14738,7 @@ local vp = cam.ViewportSize
 local _, _, center = getSilentView(cam)
 local radius = (vp.Y * 0.5) * math.tan(math.rad(Silent.FOV)) / math.max(math.tan(math.rad(cam.FieldOfView) * 0.5), 1e-4)
 radius = math.clamp(radius, 1, 4000)
-local thickness = fovRingThickness(Silent.FOVThickness or 2, Silent.FOVShadow == true)
+local thickness = fovRingThickness(Silent.FOVThickness or 2, Silent.FOVShadow == true, SILENT_FOV_THICKNESS_SCALE)
 local isStar = Silent.FOVStyle == "Star of David"
 if isStar then
 setCircleState(silentCircle, silentCircleState, Vector2.zero, 0, Silent.FOVColor, 0, false)
@@ -14921,9 +14922,9 @@ end)
 colorOption(SilentSection, "silent fov color", "nl_silent_fovcolor", Silent.FOVColor, function(c)
 Silent.FOVColor = c
 end)
-slider(SilentSection, "silent fov thickness", "nl_silent_fovthickness", 0.5, 6, Silent.FOVThickness, 0.25, "", function(v)
+slider(SilentSection, "silent fov thickness", "nl_silent_fovthickness", 0.25, 6, Silent.FOVThickness, 0.25, "", function(v)
 Silent.FOVThickness = v
-end)
+end, "ultra-thin circle; default 2 = 0.5 px hairline, lower = even thinner")
 slider(SilentSection, "hit chance", "nl_silent_hitchance", 0, 100, Silent.HitChance, 1, "%", function(v)
 Silent.HitChance = v
 end)
