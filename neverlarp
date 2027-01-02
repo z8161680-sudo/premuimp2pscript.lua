@@ -3704,6 +3704,292 @@ end
 end)
 Window.ConfigHeader = configHeader
 Window.Items = Items
+do
+local searchFrame = Instance.new("Frame")
+searchFrame.Name = "FeatureSearch"
+searchFrame.AnchorPoint = Vector2.new(1, 0)
+searchFrame.Position = UDim2New(1, -16, 0, 12)
+searchFrame.Size = UDim2New(0, 310, 0, 28)
+searchFrame.BackgroundColor3 = FromRGB(28, 27, 38)
+searchFrame.BorderSizePixel = 0
+searchFrame.ZIndex = 30
+searchFrame.Parent = Items["Content"].Instance
+local sCorner = Instance.new("UICorner")
+sCorner.CornerRadius = UDimNew(0, 6)
+sCorner.Parent = searchFrame
+local sStroke = Instance.new("UIStroke")
+sStroke.Color = Library.Theme["Outline 2"]
+sStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+sStroke.Parent = searchFrame
+local sIcon = Instance.new("ImageLabel")
+sIcon.Name = "SearchIcon"
+sIcon.AnchorPoint = Vector2.new(0, 0.5)
+sIcon.Position = UDim2New(0, 9, 0.5, 0)
+sIcon.Size = UDim2New(0, 16, 0, 16)
+sIcon.BackgroundTransparency = 1
+sIcon.Image = "rbxassetid://93412599989519"
+sIcon.ImageColor3 = Library.Theme["Text 2"]
+sIcon.ZIndex = 31
+sIcon.Parent = searchFrame
+local searchInput = Instance.new("TextBox")
+searchInput.Name = "FeatureSearchInput"
+searchInput.AnchorPoint = Vector2.new(0, 0.5)
+searchInput.Position = UDim2New(0, 32, 0.5, 0)
+searchInput.Size = UDim2New(1, -40, 0, 22)
+searchInput.BackgroundTransparency = 1
+searchInput.BorderSizePixel = 0
+searchInput.FontFace = Library.Font
+searchInput.TextSize = 16
+searchInput.TextColor3 = Library.Theme.Text
+searchInput.PlaceholderColor3 = Library.Theme["Text 2"]
+searchInput.PlaceholderText = "Search features..."
+searchInput.Text = ""
+searchInput.ClearTextOnFocus = false
+searchInput.TextXAlignment = Enum.TextXAlignment.Left
+searchInput.ZIndex = 32
+searchInput.Parent = searchFrame
+local searchResults = Instance.new("Frame")
+searchResults.Name = "FeatureSearchResults"
+searchResults.AnchorPoint = Vector2.new(1, 0)
+searchResults.Position = UDim2New(1, -16, 0, 44)
+searchResults.Size = UDim2New(0, 360, 0, 0)
+searchResults.BackgroundColor3 = FromRGB(14, 15, 20)
+searchResults.BackgroundTransparency = 0.03
+searchResults.BorderSizePixel = 0
+searchResults.Visible = false
+searchResults.ZIndex = 45
+searchResults.Parent = Items["Content"].Instance
+local rCorner = Instance.new("UICorner")
+rCorner.CornerRadius = UDimNew(0, 6)
+rCorner.Parent = searchResults
+local rStroke = Instance.new("UIStroke")
+rStroke.Color = Library.Theme["Outline 2"]
+rStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+rStroke.Parent = searchResults
+local rPad = Instance.new("UIPadding")
+rPad.PaddingTop = UDimNew(0, 4)
+rPad.PaddingBottom = UDimNew(0, 4)
+rPad.PaddingLeft = UDimNew(0, 4)
+rPad.PaddingRight = UDimNew(0, 4)
+rPad.Parent = searchResults
+local rLayout = Instance.new("UIListLayout")
+rLayout.SortOrder = Enum.SortOrder.LayoutOrder
+rLayout.Padding = UDimNew(0, 2)
+rLayout.Parent = searchResults
+local function cleanSearchText(s)
+if type(s) ~= "string" then
+return nil
+end
+s = s:gsub("^%s+", ""):gsub("%s+$", "")
+if #s < 2 or #s > 52 then
+return nil
+end
+if not s:match("%a") then
+return nil
+end
+if s:match("^%d+%%?$") or s == "ON" or s == "OFF" or s == "NONE" then
+return nil
+end
+return s
+end
+local function rowSearchLabel(row)
+if row:IsA("TextButton") then
+local t = cleanSearchText(row.Text)
+if t then
+return t
+end
+end
+for _, d in ipairs(row:GetChildren()) do
+if d:IsA("TextLabel") or d:IsA("TextButton") then
+local t = cleanSearchText(d.Text)
+if t then
+return t
+end
+end
+end
+for _, d in ipairs(row:GetDescendants()) do
+if d:IsA("TextLabel") or d:IsA("TextButton") then
+local t = cleanSearchText(d.Text)
+if t then
+return t
+end
+end
+end
+return nil
+end
+local function collectSearchRows()
+local out = {}
+local function addSections(secOwner, rootPage, subpage)
+for _, sec in ipairs(secOwner.Sections or {}) do
+local content = sec.Items and sec.Items["Content"] and sec.Items["Content"].Instance
+if content then
+for _, row in ipairs(content:GetChildren()) do
+if row:IsA("GuiObject") then
+local label = rowSearchLabel(row)
+if label then
+local pageName = subpage
+and ((rootPage.Name or "") .. " / " .. (subpage.Name or ""))
+or (rootPage.Name or "")
+out[#out + 1] = {
+label = label,
+section = sec.Name or "",
+page = pageName,
+rootPage = rootPage,
+subpage = subpage,
+row = row,
+}
+end
+end
+end
+end
+end
+end
+for _, rootPage in ipairs(Window.Pages or {}) do
+addSections(rootPage, rootPage, nil)
+for _, sp in ipairs(rootPage.SubPages or {}) do
+addSections(sp, rootPage, sp)
+end
+end
+return out
+end
+local function clearSearchResults()
+for _, c in ipairs(searchResults:GetChildren()) do
+if c:IsA("TextButton") or c:IsA("TextLabel") then
+c:Destroy()
+end
+end
+end
+local function jumpToSearchRow(item)
+local rootPage = item.rootPage
+for _, p in ipairs(Window.Pages or {}) do
+p:Turn(p == rootPage)
+end
+if item.subpage then
+for _, sp in ipairs(rootPage.SubPages or {}) do
+sp:Turn(sp == item.subpage)
+end
+end
+task.delay(0.06, function()
+local row = item.row
+if not (row and row.Parent) then
+return
+end
+local sc = row.Parent
+while sc and sc ~= game do
+if sc:IsA("ScrollingFrame") then
+local rel = row.AbsolutePosition.Y - sc.AbsolutePosition.Y
+local targetY = sc.CanvasPosition.Y + rel - 70
+sc.CanvasPosition = Vector2.new(sc.CanvasPosition.X, math.max(0, targetY))
+break
+end
+sc = sc.Parent
+end
+local hl = Instance.new("UIStroke")
+hl.Name = "NLSearchHighlight"
+hl.Color = Library.Theme.Accent
+hl.Thickness = 2
+hl.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+hl.Parent = row
+TweenService:Create(hl, TweenInfo.new(1.2), { Transparency = 1 }):Play()
+task.delay(1.3, function()
+pcall(function()
+hl:Destroy()
+end)
+end)
+end)
+end
+local function updateFeatureSearch()
+clearSearchResults()
+local q = tostring(searchInput.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+if q == "" then
+searchResults.Visible = false
+return
+end
+local ql = string.lower(q)
+local matches = {}
+for _, item in ipairs(collectSearchRows()) do
+local labelL = string.lower(item.label)
+local hay = string.lower(item.label .. " " .. item.section .. " " .. item.page)
+if string.find(hay, ql, 1, true) then
+local score = 3
+if labelL == ql then
+score = 0
+elseif string.sub(labelL, 1, #ql) == ql then
+score = 1
+elseif string.find(labelL, ql, 1, true) then
+score = 2
+end
+matches[#matches + 1] = { item = item, score = score }
+end
+end
+table.sort(matches, function(a, b)
+if a.score ~= b.score then
+return a.score < b.score
+end
+if a.item.label ~= b.item.label then
+return a.item.label < b.item.label
+end
+return a.item.page < b.item.page
+end)
+local count = math.min(#matches, 8)
+for i = 1, count do
+local item = matches[i].item
+local btn = Instance.new("TextButton")
+btn.Name = "SearchResult" .. i
+btn.LayoutOrder = i
+btn.Size = UDim2New(1, 0, 0, 27)
+btn.BackgroundColor3 = FromRGB(28, 27, 38)
+btn.BackgroundTransparency = 0.15
+btn.BorderSizePixel = 0
+btn.AutoButtonColor = false
+btn.FontFace = Library.Font
+btn.TextSize = 15
+btn.TextColor3 = Library.Theme.Text
+btn.TextXAlignment = Enum.TextXAlignment.Left
+btn.TextTruncate = Enum.TextTruncate.AtEnd
+btn.Text = "  " .. item.label .. "   —   " .. item.page .. " › " .. item.section
+btn.ZIndex = 46
+btn.Parent = searchResults
+local bc = Instance.new("UICorner")
+bc.CornerRadius = UDimNew(0, 5)
+bc.Parent = btn
+btn.MouseEnter:Connect(function()
+btn.BackgroundTransparency = 0
+end)
+btn.MouseLeave:Connect(function()
+btn.BackgroundTransparency = 0.15
+end)
+btn.MouseButton1Click:Connect(function()
+searchInput.Text = ""
+searchResults.Visible = false
+jumpToSearchRow(item)
+end)
+end
+if count == 0 then
+local empty = Instance.new("TextLabel")
+empty.Name = "NoResults"
+empty.LayoutOrder = 1
+empty.Size = UDim2New(1, 0, 0, 27)
+empty.BackgroundTransparency = 1
+empty.FontFace = Library.Font
+empty.TextSize = 15
+empty.TextColor3 = Library.Theme["Text 2"]
+empty.Text = "  No features found"
+empty.TextXAlignment = Enum.TextXAlignment.Left
+empty.ZIndex = 46
+empty.Parent = searchResults
+end
+local rowsShown = math.max(1, count)
+searchResults.Size = UDim2New(0, 360, 0, rowsShown * 29 + 8)
+searchResults.Visible = true
+end
+searchInput:GetPropertyChangedSignal("Text"):Connect(updateFeatureSearch)
+searchInput.FocusLost:Connect(function()
+if tostring(searchInput.Text or "") == "" then
+searchResults.Visible = false
+end
+end)
+end
 local Debounce = false
 Window.SetOpen = function(self, IsOpen)
 if Debounce then
@@ -5207,7 +5493,7 @@ Text = "",
 AutoButtonColor = false,
 AnchorPoint = Vector2New(1, 0.5),
 Position = UDim2New(0, -20, 0.5, 0),
-Size = UDim2New(0, 95, 0, 5),
+Size = UDim2New(0, 130, 0, 5),
 BorderSizePixel = 0,
 ZIndex = 2,
 TextSize = 14,
@@ -5251,6 +5537,32 @@ Parent = Items["Dragger"].Instance,
 Name = "\0",
 CornerRadius = UDimNew(1, 0)
 })
+local function fitSlider()
+local row = Items["Slider"].Instance
+local rowW = row.AbsoluteSize.X
+if rowW <= 1 then
+return
+end
+local valueInst = Items["Value"].Instance
+local valueW = valueInst.AbsoluteSize.X
+if valueW <= 1 then
+valueW = valueInst.TextBounds.X + 12
+end
+local gap = 14
+local labelInst = Items["Text"].Instance
+local textW = labelInst.TextBounds.X + 4
+local preferredLabel = math.max(120, textW)
+local trackW = MathClamp(rowW - preferredLabel - gap - valueW - 20, 48, 130)
+local labelW = MathClamp(rowW - trackW - 20 - valueW - gap - 2, 32, preferredLabel)
+if math.abs(labelInst.Size.X.Offset - labelW) > 0.5 then
+labelInst.Size = UDim2New(0, labelW, 0, 15)
+end
+if math.abs(Items["RealSlider"].Instance.Size.X.Offset - trackW) > 0.5 then
+Items["RealSlider"].Instance.Size = UDim2New(0, trackW, 0, 5)
+end
+end
+Items["Slider"].Instance:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitSlider)
+Items["Value"].Instance:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitSlider)
 if Slider.Section.IsFirstElement then
 Items["Background"] = Instances:Create("Frame", {
 Parent = Items["Slider"].Instance,
@@ -5401,6 +5713,7 @@ Size = UDim2New((Slider.Value - Slider.Min) / (Slider.Max - Slider.Min), 0, 1, 0
 })
 end
 Items["Value"].Instance.Text = StringFormat("%s%s", Slider.Value, Slider.Suffix)
+fitSlider()
 if Slider.Callback then
 Library:SafeCall(Slider.Callback, Slider.Value)
 end
@@ -5448,6 +5761,7 @@ end)
 if Slider.Default then
 Slider:Set(Slider.Default)
 end
+task.defer(fitSlider)
 Library.SetFlags[Slider.Flag] = function(Value)
 Slider:Set(Value)
 end
@@ -6637,6 +6951,50 @@ Items["Dropdown"].Instance.Visible = Visible
 end
 local Debounce = false
 local connection
+local function dropdownMenuWidth(scale)
+local maxChars = 0
+for name in pairs(Dropdown.Options or {}) do
+local len = #tostring(name)
+if len > maxChars then
+maxChars = len
+end
+end
+local fitted = math.clamp(maxChars * 10 + 64, 200, 430)
+local triggerW = Items["RealDropdown"].Instance.AbsoluteSize.X / math.max(scale or 1, 0.01)
+return math.max(fitted, triggerW)
+end
+local function fitDropdown()
+local row = Items["Dropdown"].Instance
+local rowW = row.AbsoluteSize.X
+local vt = Items["Value"].Instance
+local wanted = math.max(tonumber(Dropdown.Size) or 105, vt.TextBounds.X + 40)
+if rowW > 1 then
+wanted = math.min(wanted, math.max(84, rowW * 0.62))
+end
+wanted = math.clamp(wanted, 84, 240)
+local tab = Items["RealDropdown"].Instance
+if math.abs(tab.Size.X.Offset - wanted) > 0.5 then
+tab.Size = UDim2New(0, wanted, 0, 24)
+end
+local lbl = Items["Text"].Instance
+local lblW = lbl.TextBounds.X
+if rowW > 1 then
+lblW = math.min(lblW, math.max(30, rowW - wanted - 10))
+end
+lbl.AutomaticSize = Enum.AutomaticSize.None
+if math.abs(lbl.Size.X.Offset - lblW) > 0.5 then
+lbl.Size = UDim2New(0, lblW, 0, 15)
+end
+end
+Items["Dropdown"].Instance:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitDropdown)
+local function setDropdownText(text)
+Items["Value"].Instance.Text = text
+fitDropdown()
+end
+local function dropdownMenuX(scale, menuW)
+local tab = Items["RealDropdown"].Instance
+return (tab.AbsolutePosition.X + tab.AbsoluteSize.X) / math.max(scale or 1, 0.01) - menuW
+end
 Dropdown.SetOpen = function(self, IsOpen)
 if Debounce then
 return
@@ -6645,13 +7003,14 @@ Dropdown.IsOpen = IsOpen
 Debounce = true
 local UIScale = Library.Holder.Instance:FindFirstChild("UIScale")
 local Scale = UIScale and UIScale.Scale or 1
+local menuW = dropdownMenuWidth(Scale)
 if Dropdown.IsOpen then
 Items["OptionHolder"].Instance.Visible = true
 Items["OptionHolder"].Instance.Parent = Library.Holder.Instance
-Items["OptionHolder"].Instance.Size = UDim2New(0, Items["RealDropdown"].Instance.AbsoluteSize.X / Scale, 0, 0)
-Items["OptionHolder"].Instance.Position = UDim2New(0, Items["RealDropdown"].Instance.AbsolutePosition.X / Scale, 0, Items["RealDropdown"].Instance.AbsolutePosition.Y / Scale - 25)
+Items["OptionHolder"].Instance.Size = UDim2New(0, menuW, 0, 0)
+Items["OptionHolder"].Instance.Position = UDim2New(0, dropdownMenuX(Scale, menuW), 0, Items["RealDropdown"].Instance.AbsolutePosition.Y / Scale - 25)
 Items["OptionHolder"]:Tween(nil, {
-Size = UDim2New(0, Items["RealDropdown"].Instance.AbsoluteSize.X / Scale, 0, Dropdown.MaxSize)
+Size = UDim2New(0, menuW, 0, Dropdown.MaxSize)
 })
 Items["Search"].Instance.Visible = Library.DropdownSearch
 if Library.DropdownSearch then
@@ -6676,7 +7035,7 @@ RenderStepped:Disconnect()
 RenderStepped = nil
 end
 Items["OptionHolder"]:Tween(nil, {
-Size = UDim2New(0, Items["RealDropdown"].Instance.AbsoluteSize.X / Scale, 0, 0)
+Size = UDim2New(0, menuW, 0, 0)
 })
 end
 local descendants = Items["OptionHolder"].Instance:GetDescendants()
@@ -6707,8 +7066,9 @@ if Dropdown.IsOpen then
 RenderStepped = Library:Connect(RunService.RenderStepped, function()
 local UIScale2 = Library.Holder.Instance:FindFirstChild("UIScale")
 local Scale2 = UIScale2 and UIScale2.Scale or 1
-Items["OptionHolder"].Instance.Position = UDim2New(0, Items["RealDropdown"].Instance.AbsolutePosition.X / Scale2, 0, Items["RealDropdown"].Instance.AbsolutePosition.Y / Scale2 - 25)
-Items["OptionHolder"].Instance.Size = UDim2New(0, Items["RealDropdown"].Instance.AbsoluteSize.X / Scale2, 0, Dropdown.MaxSize)
+local menuW2 = dropdownMenuWidth(Scale2)
+Items["OptionHolder"].Instance.Position = UDim2New(0, dropdownMenuX(Scale2, menuW2), 0, Items["RealDropdown"].Instance.AbsolutePosition.Y / Scale2 - 25)
+Items["OptionHolder"].Instance.Size = UDim2New(0, menuW2, 0, Dropdown.MaxSize)
 end)
 else
 if RenderStepped then
@@ -6716,7 +7076,7 @@ RenderStepped:Disconnect()
 RenderStepped = nil
 end
 Items["OptionHolder"]:Tween(nil, {
-Size = UDim2New(0, Items["RealDropdown"].Instance.AbsoluteSize.X / Scale, 0, 0)
+Size = UDim2New(0, dropdownMenuWidth(Scale), 0, 0)
 })
 end
 end)
@@ -6735,7 +7095,7 @@ OptionData.Selected = true
 OptionData:Toggle("Active")
 end
 end
-Items["Value"].Instance.Text = TableConcat(Value, ", ")
+setDropdownText(TableConcat(Value, ", "))
 else
 if not Dropdown.Options[Value] then
 return
@@ -6752,7 +7112,7 @@ v.Selected = false
 v:Toggle("Inactive")
 end
 end
-Items["Value"].Instance.Text = Value
+setDropdownText(Value)
 end
 if Dropdown.Callback then
 Library:SafeCall(Dropdown.Callback, Dropdown.Value)
@@ -6861,7 +7221,7 @@ TableInsert(Dropdown.Value, SelectedOption.Name)
 end
 SelectedOption:Toggle(OptionIndex and "Inactive" or "Active")
 Library.Flags[Dropdown.Flag] = Dropdown.Value
-Items["Value"].Instance.Text = #Dropdown.Value > 0 and TableConcat(Dropdown.Value, ", ") or "..."
+setDropdownText(#Dropdown.Value > 0 and TableConcat(Dropdown.Value, ", ") or "...")
 elseif SelectedOption.Selected then
 Dropdown.Value = SelectedOption.Name
 Library.Flags[Dropdown.Flag] = SelectedOption.Name
@@ -6873,13 +7233,13 @@ v.Selected = false
 v:Toggle("Inactive")
 end
 end
-Items["Value"].Instance.Text = SelectedOption.Name
+setDropdownText(SelectedOption.Name)
 else
 Dropdown.Value = nil
 Library.Flags[Dropdown.Flag] = nil
 SelectedOption.Selected = false
 SelectedOption:Toggle("Inactive")
-Items["Value"].Instance.Text = "..."
+setDropdownText("...")
 end
 if Dropdown.Callback then
 Library:SafeCall(Dropdown.Callback, Dropdown.Value)
@@ -6932,6 +7292,7 @@ end
 if Dropdown.Default then
 Dropdown:Set(Dropdown.Default)
 end
+task.defer(fitDropdown)
 Library.SetFlags[Dropdown.Flag] = function(Value)
 Dropdown:Set(Value)
 end
@@ -8342,15 +8703,104 @@ if MenuFont then
 Library.Font = MenuFont
 Library.BoldFont = MenuFont
 end
+local Visuals
+local ESP_FONT_OPTIONS = {
+"Look Default", "Proggy Vector", "Proggy Clean",
+"Code", "Gotham", "Gotham Bold", "Gotham Black", "Gotham Semibold",
+"Arial", "Arial Bold", "Source Sans", "Source Sans Bold",
+"Roboto", "Roboto Mono", "Roboto Condensed", "Ubuntu",
+"Oswald", "Montserrat", "Fredoka One", "Luckiest Guy", "Bangers",
+"Comic", "Cartoon", "Sci-Fi", "Fantasy", "Antique", "Arcade",
+"Highway", "Michigan", "Bodoni", "Garamond", "Merriweather",
+"Permanent Marker", "Indie Flower", "Amatic SC", "Special Elite",
+"Jura", "Nunito", "Sarpanch", "Titillium Web",
+}
+local ESP_FONT_ENUMS = {
+["Code"] = "Code",
+["Gotham"] = "Gotham",
+["Gotham Bold"] = "GothamBold",
+["Gotham Black"] = "GothamBlack",
+["Gotham Semibold"] = "GothamSemibold",
+["Arial"] = "Arial",
+["Arial Bold"] = "ArialBold",
+["Source Sans"] = "SourceSans",
+["Source Sans Bold"] = "SourceSansBold",
+["Roboto"] = "Roboto",
+["Roboto Mono"] = "RobotoMono",
+["Roboto Condensed"] = "RobotoCondensed",
+["Ubuntu"] = "Ubuntu",
+["Oswald"] = "Oswald",
+["Montserrat"] = "Montserrat",
+["Fredoka One"] = "FredokaOne",
+["Luckiest Guy"] = "LuckiestGuy",
+["Bangers"] = "Bangers",
+["Comic"] = "Comic",
+["Cartoon"] = "Cartoon",
+["Sci-Fi"] = "SciFi",
+["Fantasy"] = "Fantasy",
+["Antique"] = "Antique",
+["Arcade"] = "Arcade",
+["Highway"] = "Highway",
+["Michigan"] = "Michigan",
+["Bodoni"] = "Bodoni",
+["Garamond"] = "Garamond",
+["Merriweather"] = "Merriweather",
+["Permanent Marker"] = "PermanentMarker",
+["Indie Flower"] = "IndieFlower",
+["Amatic SC"] = "AmaticSC",
+["Special Elite"] = "SpecialElite",
+["Jura"] = "Jura",
+["Nunito"] = "Nunito",
+["Sarpanch"] = "Sarpanch",
+["Titillium Web"] = "TitilliumWeb",
+}
+local extraEspFontCache = {}
+local function getExtraEspFont(name)
+if type(name) ~= "string" then
+return nil
+end
+local cached = extraEspFontCache[name]
+if cached ~= nil then
+return cached or nil
+end
+local enumName = ESP_FONT_ENUMS[name]
+if not enumName then
+extraEspFontCache[name] = false
+return nil
+end
+local ok, enumItem = pcall(function()
+return Enum.Font[enumName]
+end)
+local font = nil
+if ok and enumItem then
+local ok2, face = pcall(Font.fromEnum, enumItem)
+if ok2 and face then
+font = face
+end
+end
+extraEspFontCache[name] = font or false
+return font
+end
 local function setEspFont(label, look)
-local face = (look == "Vergil") and VergilEspFont or ClassicEspFont
+local chosen = Visuals and Visuals.Font or "Look Default"
+local face = nil
+if chosen == "Look Default" or chosen == "" then
+face = (look == "Vergil") and VergilEspFont or ClassicEspFont
+elseif chosen == "Proggy Vector" then
+face = ProggyVector or VergilEspFont
+elseif chosen == "Proggy Clean" then
+face = ProggyClean or ProggyVector or VergilEspFont
+else
+face = getExtraEspFont(chosen)
+end
 if face then
 label.FontFace = face
 else
-label.Font = (look == "Vergil") and Enum.Font.Code or Enum.Font.GothamMedium
+local fallback = (look == "Vergil") and Enum.Font.Code or Enum.Font.GothamMedium
+label.Font = fallback
 end
 end
-local Visuals = {
+Visuals = {
 ESP = true,
 Boxes = true,
 Names = true,
@@ -8372,6 +8822,7 @@ TeamCheck = true,
 PartyCheck = true,
 MaxDistance = 500,
 TextSize = 14,
+Font = "Look Default",
 Compact = false,
 EspLook = "Vergil",
 BoxStyle = "Full",
@@ -9238,8 +9689,9 @@ if entry.lastMaxDistance ~= view.MaxDistance then
 entry.lastMaxDistance = view.MaxDistance
 entry.gui.MaxDistance = view.MaxDistance
 end
-if entry.fontLook ~= Visuals.EspLook then
-entry.fontLook = Visuals.EspLook
+local fontKey = tostring(Visuals.EspLook) .. "|" .. tostring(Visuals.Font or "Look Default")
+if entry.fontLook ~= fontKey then
+entry.fontLook = fontKey
 setEspFont(entry.nameLabel, Visuals.EspLook)
 setEspFont(entry.infoLabel, Visuals.EspLook)
 setEspFont(entry.weaponLabel, Visuals.EspLook)
@@ -9846,12 +10298,12 @@ Name = "Neverlarp",
 SubName = "neverlarp",
 Logo = "119425601173954",
 })
-local VisualsPage = Window:Page({ Name = "Visuals", Columns = 3 })
+local VisualsPage = Window:Page({ Name = "Visuals", Columns = 2 })
 local EspSection = VisualsPage:Section({ Name = "Player ESP", Side = 1 })
 local AISection = VisualsPage:Section({ Name = "AI ESP", Side = 1 })
-local DetectorSection = VisualsPage:Section({ Name = "Cheater Detector", Side = 1 })
-local StyleSection = VisualsPage:Section({ Name = "ESP Style", Side = 2 })
-local ColorSection = VisualsPage:Section({ Name = "ESP Colors", Side = 2 })
+local DetectorSection = VisualsPage:Section({ Name = "Cheater Detector", Side = 2 })
+local StyleSection = VisualsPage:Section({ Name = "ESP Style", Side = 1 })
+local ColorSection = VisualsPage:Section({ Name = "ESP Colors", Side = 1 })
 local function toggle(section, name, flag, default, callback, tooltip)
 return section:Toggle({ Name = name, Flag = flag, Default = default, Callback = callback, Tooltip = tooltip })
 end
@@ -9983,6 +10435,9 @@ Visuals.EspLook = v
 clearESP()
 clearAI()
 end)
+dropdown(StyleSection, "esp font", "nl_esp_font", ESP_FONT_OPTIONS, Visuals.Font or "Look Default", function(v)
+Visuals.Font = v
+end, 160, 220)
 dropdown(StyleSection, "box style", "nl_esp_box_style", { "Full", "Corners" }, Visuals.BoxStyle, function(v)
 Visuals.BoxStyle = v
 end)
@@ -10914,7 +11369,7 @@ return string.format("%dy %dd", years, rem)
 end
 return string.format("%d days", days)
 end
-local function findLocalInventory()
+local function findLocalInventoryState()
 local lp = LocalPlayer
 local ps = lp and lp:FindFirstChild("PlayerScripts")
 local og = ps and ps:FindFirstChild("OgClient")
@@ -10938,11 +11393,15 @@ for _, v in pairs(uvs) do
 if type(v) == "table" then
 local inv = v.inv
 if type(inv) == "table" and type(inv.slots) == "table" then
-return inv
+return v
 end
 end
 end
 return nil
+end
+local function findLocalInventory()
+local state = findLocalInventoryState()
+return state and state.inv or nil
 end
 local function scanInventoryItems(callback)
 local inv = findLocalInventory()
@@ -11008,6 +11467,62 @@ uses = 10
 end
 rec.uses += math.max(0, uses)
 end)
+return counts
+end
+local function walkContainerKeycards(root, counts)
+if type(root) ~= "table" then
+return
+end
+local seen = {}
+local function handle(item, ctx)
+if type(item) ~= "table" or seen[item] then
+return
+end
+seen[item] = true
+local word = KEYCARD_DEFS[string.lower(tostring(item.def or ""))]
+if word then
+local rec = counts[word]
+rec.count += 1
+local uses = tonumber(item.n)
+if uses == nil then
+uses = 10
+end
+rec.uses += math.max(0, uses)
+end
+end
+pcall(function()
+if InfoInv and type(InfoInv.walk) == "function" then
+InfoInv.walk(root, handle, { t = "root" })
+else
+local function walk(v, depth)
+if type(v) ~= "table" or depth > 8 or seen[v] then
+return
+end
+seen[v] = true
+if type(v.def) == "string" then
+handle(v)
+end
+for _, child in pairs(v) do
+if type(child) == "table" then
+walk(child, depth + 1)
+end
+end
+end
+walk(root, 0)
+end
+end)
+end
+local function getLootboxKeycardCounts()
+local counts = {
+blue = { count = 0, uses = 0 },
+green = { count = 0, uses = 0 },
+red = { count = 0, uses = 0 },
+}
+local state = findLocalInventoryState()
+if not state or state.home == true or type(state.loot) ~= "table" then
+return counts
+end
+walkContainerKeycards(state.loot, counts)
 return counts
 end
 local infoLastScan = 0
@@ -11255,7 +11770,7 @@ end
 local scale = math.clamp(tonumber(InfoCfg.Size) or 100, 70, 160) / 100
 applyInfoLayout(math.max(1, #lines), scale)
 end
-local InfoSection = VisualsPage:Section({ Name = "Player Info", Side = 3 })
+local InfoSection = VisualsPage:Section({ Name = "Player Info", Side = 1 })
 toggle(InfoSection, "player info", "nl_info_enabled", InfoCfg.Enabled, function(v)
 InfoCfg.Enabled = v
 refreshPlayerInfo(os.clock())
@@ -11398,6 +11913,7 @@ SameParty = sameParty,
 FindLocalInventory = findLocalInventory,
 ScanInventoryItems = scanInventoryItems,
 GetKeycardCounts = getKeycardCounts,
+GetLootboxKeycardCounts = getLootboxKeycardCounts,
 LoadUiPosition = loadUiPosition,
 SaveUiPosition = saveUiPosition,
 Hotkeys = Hotkeys,
@@ -11449,6 +11965,10 @@ Predict = true,
 Drop = true,
 FOVCircle = true,
 FOVGlow = true,
+FOVShadow = false,
+FOVThickness = 2,
+FOVStyle = "Circle",
+FOVSpin = 0,
 FOVColor = Color3.fromRGB(255, 255, 255),
 }
 local ZoomTween = {
@@ -11470,6 +11990,9 @@ VisCheck = false,
 Predict = true,
 Drop = true,
 FOVGlow = true,
+FOVShadow = false,
+FOVStyle = "Circle",
+FOVSpin = 0,
 }
 local Manip = {
 Enabled = false,
@@ -11503,6 +12026,20 @@ local Friendly = {
 TeamCheck = true,
 PartyCheck = true,
 }
+local Rage = {
+Enabled = false,
+Part = "Head",
+MaxDistance = 600,
+Targets = "AI + Players",
+VisCheck = false,
+}
+local RageCtl = {
+down = false,
+downUntil = 0,
+nextAt = 0,
+nextCheck = 0,
+hasTarget = false,
+}
 local TrigCtl = { downUntil = 0, down = false, acquireAt = nil }
 local rawMousePress = sharedEnv.mouse1press or (type(mouse1press) == "function" and mouse1press or nil)
 local rawMouseRelease = sharedEnv.mouse1release or (type(mouse1release) == "function" and mouse1release or nil)
@@ -11518,7 +12055,42 @@ end
 local Pred = {
 Scale = 1,
 Smooth = 0.1,
+Auto = true,
 }
+local AutoPred = { pingAt = 0, ping = 0, smooth = 0.06 }
+local function refreshAutoPrediction(now)
+if not Pred.Auto then
+return
+end
+if now - AutoPred.pingAt >= 0.5 then
+AutoPred.pingAt = now
+local ok, ping = pcall(function()
+return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+end)
+if ok and type(ping) == "number" then
+AutoPred.ping = math.clamp(ping, 0, 400)
+end
+end
+AutoPred.smooth = math.clamp(0.03 + AutoPred.ping / 1000 * 0.35, 0.03, 0.18)
+end
+local function predictionScale()
+if Pred.Auto then
+return 1
+end
+return Pred.Scale or 1
+end
+local function predictionSmooth()
+if Pred.Auto then
+return AutoPred.smooth
+end
+return Pred.Smooth or 0
+end
+local function predictionFlags(stats, manualPredict, manualDrop)
+if Pred.Auto then
+return true, (tonumber(stats and stats.drop) or 0) ~= 0
+end
+return manualPredict, manualDrop
+end
 local Tracers = {
 Enabled = true,
 Color = Color3.fromRGB(180, 225, 255),
@@ -11538,6 +12110,7 @@ Bend = 0.75,
 TrailLength = 0.12,
 Material = "Neon",
 Glow = true,
+Randomisation = false,
 MaxRange = 1200,
 }
 local Stats = {
@@ -11802,7 +12375,7 @@ local measured = inst
 if (inst - fd).Magnitude > 10 then
 measured = fd
 end
-local smooth = Pred.Smooth or 0
+local smooth = predictionSmooth()
 local alpha = smooth <= 0 and 1 or math.clamp(dt / (smooth + dt), 0.03, 1)
 rec.vel = rec.vel:Lerp(measured, alpha)
 rec.pos = root.Position
@@ -11847,7 +12420,7 @@ end
 local function solvePrediction(origin, basePos, vel, speed, drop, usePredict, useDrop)
 speed = math.max(tonumber(speed) or 1200, 1)
 drop = tonumber(drop) or 0
-local scale = usePredict and (Pred.Scale or 1) or 1
+local scale = usePredict and predictionScale() or 1
 local flight = (basePos - origin).Magnitude / speed
 local point = basePos
 if usePredict then
@@ -12113,13 +12686,14 @@ local best, bestAngle = nil, math.rad(math.clamp(tonumber(Silent.FOV) or 30, 1, 
 local maxDist = math.min(tonumber(Silent.MaxDistance) or 600, tonumber(stats.maxRange) or math.huge)
 local life = tonumber(stats.life) or 2.6
 local now = os.clock()
+local pPredict, pDrop = predictionFlags(stats, Silent.Predict, Silent.Drop)
 for _, t in ipairs(targets) do
 local part = pickPartForTarget(t, Silent.Part, viewOrigin, viewDir)
 if part then
 local vel = sampleVelocity(t.char, t.root, now)
 local basePos = part.Position
 local impactPoint, aimPoint, flight = solveSilentShot(
-fireOrigin, basePos, vel, stats.speed, stats.drop, Silent.Predict, Silent.Drop
+fireOrigin, basePos, vel, stats.speed, stats.drop, pPredict, pDrop
 )
 local toView = aimPoint - viewOrigin
 local distView = toView.Magnitude
@@ -12147,7 +12721,51 @@ end
 end
 return best
 end
+local function scanRageTarget(targets, fireOrigin, stats)
+local maxDist = math.min(tonumber(Rage.MaxDistance) or 600, tonumber(stats.maxRange) or math.huge)
+local life = tonumber(stats.life) or 2.6
+local now = os.clock()
+local cam = Workspace.CurrentCamera
+local viewDir = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+local best, bestDist = nil, math.huge
+local pPredict, pDrop = predictionFlags(stats, Silent.Predict, Silent.Drop)
+for _, t in ipairs(targets) do
+local part = pickPartForTarget(t, Rage.Part or "Head", fireOrigin, viewDir)
+if part then
+local vel = sampleVelocity(t.char, t.root, now)
+local basePos = part.Position
+local impactPoint, aimPoint, flight = solveSilentShot(
+fireOrigin, basePos, vel, stats.speed, stats.drop, pPredict, pDrop
+)
+local distFire = (aimPoint - fireOrigin).Magnitude
+if distFire > 1 and distFire <= maxDist and flight <= life + 0.05 then
+local clear = ((not Rage.VisCheck) or hasLineOfSight(fireOrigin, t, basePos))
+and isShotClear(fireOrigin, impactPoint, t.char)
+and isShotClear(fireOrigin, aimPoint, t.char)
+if clear and distFire < bestDist then
+bestDist = distFire
+best = {
+char = t.char, part = part, point = aimPoint,
+impactPoint = impactPoint, flight = flight,
+dist = distFire, manip = false,
+}
+end
+end
+end
+end
+return best
+end
 local function chooseSilentTarget(fireOrigin, stats)
+if Rage.Enabled then
+local rageTargets = collectTargets(Rage.Targets or "AI + Players")
+local ragePick = scanRageTarget(rageTargets, fireOrigin, stats)
+if ragePick then
+return ragePick
+end
+if not Silent.Enabled then
+return nil
+end
+end
 local cam = Workspace.CurrentCamera
 if not cam then
 return nil
@@ -12171,7 +12789,7 @@ end
 return nil
 end
 liveSilentCache.at = now
-if not Silent.Enabled then
+if not (Silent.Enabled or Rage.Enabled) then
 liveSilentCache.char, liveSilentCache.point = nil, nil
 Stats.liveSilentTarget, Stats.liveSilentPoint = nil, nil
 return nil
@@ -12592,6 +13210,27 @@ points[#points + 1] = point
 end
 return points, up
 end
+local function buildRandomTracerPath(origin, hitPoint, length)
+local points = { origin }
+local forward = length > 0.001 and (hitPoint - origin).Unit or Vector3.new(0, 0, -1)
+local steps = math.random(6, 14)
+local amp = math.max(length * 0.12, 1.5)
+for i = 1, steps - 1 do
+local alpha = i / steps
+local base = origin:Lerp(hitPoint, alpha)
+local rx, ry, rz = math.random() * 2 - 1, math.random() * 2 - 1, math.random() * 2 - 1
+local dir = Vector3.new(rx, ry, rz)
+if dir.Magnitude < 0.05 then
+dir = Vector3.new(1, 0, 0)
+else
+dir = dir.Unit
+end
+local mag = amp * (0.35 + math.random() * 1.0) * math.sin(alpha * math.pi)
+points[#points + 1] = base + dir * mag
+end
+points[#points + 1] = hitPoint
+return points, Vector3.new(0, 1, 0)
+end
 local function sampleTracerPath(slot, travelled)
 local path = slot.path
 if #path < 2 then
@@ -12718,9 +13357,18 @@ local pathMode = Tracers.Path or Tracers.Shape or "Curved"
 if pathMode ~= "Straight" and pathMode ~= "Lightning" then
 pathMode = "Curved"
 end
-local points = buildTracerPath(pathMode, origin, endPos, len)
+local randomised = Tracers.Randomisation == true
+local points
+if randomised then
+points = buildRandomTracerPath(origin, endPos, len)
+else
+points = buildTracerPath(pathMode, origin, endPos, len)
+end
 local thickness = math.clamp(tonumber(Tracers.Thickness) or 0.08, 0.02, 0.5)
 local width = math.max(0.06, thickness * 5) * ((data.Width or 0.4) / 0.4)
+if randomised then
+width = math.clamp(width * (0.4 + math.random() * 1.9), 0.04, 3.5)
+end
 local opacity = math.clamp(tonumber(Tracers.Opacity) or 0.85, 0, 1)
 local speed = math.clamp(tonumber(Tracers.Speed) or 900, 50, 5000)
 local now = os.clock()
@@ -12950,10 +13598,11 @@ local didRedirect = false
 local localCharNow = LocalPlayer.Character
 local localRootNow = localCharNow and (localCharNow:FindFirstChild("HumanoidRootPart") or localCharNow.PrimaryPart)
 local originPlausible = localRootNow ~= nil and (origin - localRootNow.Position).Magnitude <= 14
-if Silent.Enabled and originPlausible then
+if (Silent.Enabled or Rage.Enabled) and originPlausible then
 Stats.shots = Stats.shots + 1
 Stats.lastShotAt = os.clock()
-if math.random() * 100 <= Silent.HitChance then
+local hitChance = Rage.Enabled and 100 or tonumber(Silent.HitChance) or 100
+if math.random() * 100 <= hitChance then
 local pick = chooseSilentTarget(origin, stats)
 if pick then
 local sendOrigin = origin
@@ -13187,11 +13836,12 @@ local stats = getWeaponStats()
 local fovLimit = math.rad(math.clamp(tonumber(Aim.FOV) or 30, 1, 85))
 local bestTarget, bestAngle, bestPoint = nil, fovLimit, nil
 local stickyTarget, stickyAngle, stickyPoint = nil, nil, nil
+local aPredict, aDrop = predictionFlags(stats, Aim.Predict, Aim.Drop)
 for _, t in ipairs(collectTargets(Aim.Targets)) do
 local part = pickPartForTarget(t, Aim.Part, origin, look)
 if part then
 local vel = sampleVelocity(t.char, t.root, now)
-local point = solvePrediction(origin, part.Position, vel, stats.speed, stats.drop, Aim.Predict, Aim.Drop)
+local point = solvePrediction(origin, part.Position, vel, stats.speed, stats.drop, aPredict, aDrop)
 local to = point - origin
 local dist = to.Magnitude
 if dist > 1 and dist <= Aim.MaxDistance then
@@ -13401,6 +14051,11 @@ pcall(rawMouseRelease)
 end
 end
 end
+if Rage.Enabled then
+releaseMouse()
+TrigCtl.acquireAt = nil
+return
+end
 if not Trigger.Enabled then
 releaseMouse()
 TrigCtl.acquireAt = nil
@@ -13450,11 +14105,12 @@ end
 if not found then
 local bestAngle = math.rad(math.clamp(tonumber(Trigger.FOV) or 1.5, 0.05, 85))
 local maxDist = tonumber(Trigger.MaxDistance) or 600
+local tPredict, tDrop = predictionFlags(stats, true, true)
 for _, t in ipairs(collectTargets(Trigger.Targets or "AI + Players")) do
 local part = pickPartForTarget(t, Trigger.Part or "Head", origin, look)
 if part then
 local vel = sampleVelocity(t.char, t.root, now)
-local point = solvePrediction(origin, part.Position, vel, stats.speed, stats.drop, true, true)
+local point = solvePrediction(origin, part.Position, vel, stats.speed, stats.drop, tPredict, tDrop)
 local to = point - origin
 local dist = to.Magnitude
 if dist > 1 and dist <= maxDist then
@@ -13492,6 +14148,61 @@ TrigCtl.downUntil = now + pressTime
 Stats.triggerShots = (Stats.triggerShots or 0) + 1
 end
 end
+local function updateRagebot(now)
+local function releaseMouse()
+if RageCtl.down then
+RageCtl.down = false
+if rawMouseRelease then
+pcall(rawMouseRelease)
+end
+end
+end
+if not Rage.Enabled then
+releaseMouse()
+RageCtl.nextAt = 0
+RageCtl.nextCheck = 0
+RageCtl.hasTarget = false
+return
+end
+if RageCtl.down and now >= RageCtl.downUntil then
+releaseMouse()
+RageCtl.nextAt = now + 0.005
+end
+if not triggerAllowed() then
+releaseMouse()
+RageCtl.hasTarget = false
+return
+end
+local char = LocalPlayer.Character
+local hum = char and char:FindFirstChildOfClass("Humanoid")
+local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+if not (char and hum and hum.Health > 0 and head) then
+releaseMouse()
+RageCtl.hasTarget = false
+return
+end
+if now >= (RageCtl.nextCheck or 0) then
+RageCtl.nextCheck = now + 0.04
+local stats = getWeaponStats()
+RageCtl.hasTarget = chooseSilentTarget(head.Position, stats) ~= nil
+end
+if not RageCtl.hasTarget then
+releaseMouse()
+RageCtl.nextAt = 0
+return
+end
+if not RageCtl.down and now >= (RageCtl.nextAt or 0) then
+if rawMousePress then
+pcall(rawMousePress)
+RageCtl.down = true
+local stats = getWeaponStats()
+local rpm = math.clamp(tonumber(stats.rpm) or 600, 60, 2400)
+local interval = 60 / rpm
+RageCtl.downUntil = now + math.clamp(math.max(0.04, interval - 0.008), 0.01, 0.5)
+Stats.rageShots = (Stats.rageShots or 0) + 1
+end
+end
+end
 local DrawingLib = (sharedEnv and sharedEnv.Drawing) or Drawing
 local fovCircle = nil
 local silentCircle = nil
@@ -13507,9 +14218,9 @@ local count = 8
 for i = 1, count do
 local t = (i - 1) / (count - 1)
 specs[i] = {
-addR = 0.6 + t * 8.4,
-addT = 0.8 + t * 8.2,
-trans = math.clamp(0.58 * (1 - t) ^ 1.35 + 0.04, 0, 0.95),
+addR = 0.25 + t * 3.5,
+addT = 0.25 + t * 3.0,
+trans = math.clamp(0.42 * (1 - t) ^ 1.4 + 0.03, 0, 0.9),
 }
 end
 for i, spec in ipairs(specs) do
@@ -13546,6 +14257,7 @@ if state.vis ~= true then
 state.vis = true
 state.cx, state.cy, state.rr, state.col, state.th = nil, nil, nil, nil, nil
 circle.Visible = true
+circle.Transparency = 0
 end
 if state.cx ~= center.X or state.cy ~= center.Y then
 state.cx, state.cy = center.X, center.Y
@@ -13634,6 +14346,201 @@ end
 fovGlowLayers = makeFovGlowLayers()
 silentGlowLayers = makeFovGlowLayers()
 end
+local function makeStarPools()
+local pools = { core = {}, glow1 = {}, glow2 = {}, vis = false }
+local function fill(dest, count)
+for i = 1, count do
+local ok, line = pcall(function()
+return DrawingLib.new("Line")
+end)
+if ok and line then
+pcall(function()
+line.Visible = false
+line.Transparency = 0
+line.Thickness = 1
+line.Color = Color3.new(1, 1, 1)
+end)
+dest[i] = line
+end
+end
+end
+fill(pools.core, 6)
+fill(pools.glow1, 6)
+fill(pools.glow2, 6)
+return pools
+end
+local fovStarPools = nil
+local silentStarPools = nil
+if DrawingLib then
+fovStarPools = makeStarPools()
+silentStarPools = makeStarPools()
+end
+local function updateStarFov(pools, center, radius, spinDeg, color, thickness, glowOn, visible, now)
+if not pools then
+return
+end
+local function hideSet(set)
+for i = 1, 6 do
+local line = set[i]
+if line and line.Visible then
+line.Visible = false
+end
+end
+end
+if not visible then
+if pools.vis then
+pools.vis = false
+hideSet(pools.core)
+hideSet(pools.glow1)
+hideSet(pools.glow2)
+end
+return
+end
+pools.vis = true
+local angle = math.rad((tonumber(spinDeg) or 0) * (now or os.clock()))
+local function point(a)
+return center + Vector2.new(math.cos(a), math.sin(a)) * radius
+end
+local a1 = angle - math.pi / 2
+local a2 = a1 + 2 * math.pi / 3
+local a3 = a1 + 4 * math.pi / 3
+local b1 = a1 + math.pi / 3
+local b2 = b1 + 2 * math.pi / 3
+local b3 = b1 + 4 * math.pi / 3
+local p1, p2, p3 = point(a1), point(a2), point(a3)
+local q1, q2, q3 = point(b1), point(b2), point(b3)
+local edges = {
+{ p1, p2 }, { p2, p3 }, { p3, p1 },
+{ q1, q2 }, { q2, q3 }, { q3, q1 },
+}
+local g1T = thickness + 2.0
+local g2T = thickness + 4.0
+for i = 1, 6 do
+local e = edges[i]
+local core = pools.core[i]
+if core then
+if not core.Visible then core.Visible = true end
+core.From = e[1]
+core.To = e[2]
+core.Color = color
+core.Thickness = thickness
+core.Transparency = 0
+end
+local g1 = pools.glow1[i]
+local g2 = pools.glow2[i]
+if glowOn then
+if g1 then
+if not g1.Visible then g1.Visible = true end
+g1.From = e[1]; g1.To = e[2]
+g1.Color = color; g1.Thickness = g1T; g1.Transparency = 0.68
+end
+if g2 then
+if not g2.Visible then g2.Visible = true end
+g2.From = e[1]; g2.To = e[2]
+g2.Color = color; g2.Thickness = g2T; g2.Transparency = 0.86
+end
+else
+if g1 and g1.Visible then g1.Visible = false end
+if g2 and g2.Visible then g2.Visible = false end
+end
+end
+end
+local function makeOrbitPools()
+local pools = { core = {}, glow1 = {}, glow2 = {}, vis = false }
+local function fill(dest, count)
+if not DrawingLib then
+return
+end
+for i = 1, count do
+local ok, c = pcall(function()
+return DrawingLib.new("Circle")
+end)
+if ok and c then
+pcall(function()
+c.Visible = false
+c.Transparency = 0
+c.Thickness = 1
+c.Color = Color3.new(1, 1, 1)
+c.Filled = true
+end)
+dest[i] = c
+end
+end
+end
+fill(pools.core, 3)
+fill(pools.glow1, 3)
+fill(pools.glow2, 3)
+return pools
+end
+local ORBIT_COUNT = 3
+local function updateOrbitMarkers(pools, center, radius, spinDeg, color, thickness, glowOn, visible, now)
+if not pools then
+return
+end
+local spin = tonumber(spinDeg) or 0
+if not visible or math.abs(spin) < 0.01 then
+if pools.vis then
+pools.vis = false
+for i = 1, ORBIT_COUNT do
+local a, b, c = pools.core[i], pools.glow1[i], pools.glow2[i]
+if a and a.Visible then a.Visible = false end
+if b and b.Visible then b.Visible = false end
+if c and c.Visible then c.Visible = false end
+end
+end
+return
+end
+pools.vis = true
+local ang0 = math.rad(spin * (now or os.clock()))
+local rCore = math.clamp((tonumber(thickness) or 1) * 1.4 + 0.6, 1.5, 6)
+for i = 1, ORBIT_COUNT do
+local a = ang0 + (i - 1) * (2 * math.pi / ORBIT_COUNT)
+local p = center + Vector2.new(math.cos(a), math.sin(a)) * radius
+local core = pools.core[i]
+if core then
+if not core.Visible then core.Visible = true end
+core.Position = p
+core.Radius = rCore
+core.Color = color
+core.Transparency = 0
+end
+local g1, g2 = pools.glow1[i], pools.glow2[i]
+if glowOn then
+if g1 then
+if not g1.Visible then g1.Visible = true end
+g1.Position = p
+g1.Radius = rCore + 2.2
+g1.Color = color
+g1.Transparency = 0.55
+end
+if g2 then
+if not g2.Visible then g2.Visible = true end
+g2.Position = p
+g2.Radius = rCore + 4.6
+g2.Color = color
+g2.Transparency = 0.8
+end
+else
+if g1 and g1.Visible then g1.Visible = false end
+if g2 and g2.Visible then g2.Visible = false end
+end
+end
+end
+local fovOrbitPools = nil
+local silentOrbitPools = nil
+if DrawingLib then
+fovOrbitPools = makeOrbitPools()
+silentOrbitPools = makeOrbitPools()
+end
+local FOV_THICKNESS_SCALE = 0.5
+local FOV_SHADOW_MULT = 2.5
+local function fovRingThickness(value, shadow)
+local base = math.clamp(tonumber(value) or 2, 0.25, 12) * FOV_THICKNESS_SCALE
+if shadow == true then
+base = base * FOV_SHADOW_MULT
+end
+return math.clamp(base, 0.2, 24)
+end
 local function updateSilentFovCircle()
 if not silentCircle then
 return
@@ -13642,15 +14549,28 @@ local cam = Workspace.CurrentCamera
 if not cam or not Silent.Enabled or not Silent.ShowFOV then
 setCircleState(silentCircle, silentCircleState, Vector2.zero, 0, Silent.FOVColor, 0, false)
 updateGlowLayers(silentGlowLayers, Vector2.zero, 0, Silent.FOVColor, 0, false, false)
+updateStarFov(silentStarPools, Vector2.zero, 0, 0, Silent.FOVColor, 0, false, false, os.clock())
+updateOrbitMarkers(silentOrbitPools, Vector2.zero, 0, 0, Silent.FOVColor, 0, false, false, os.clock())
 return
 end
+local now = os.clock()
 local vp = cam.ViewportSize
 local _, _, center = getSilentView(cam)
 local radius = (vp.Y * 0.5) * math.tan(math.rad(Silent.FOV)) / math.max(math.tan(math.rad(cam.FieldOfView) * 0.5), 1e-4)
 radius = math.clamp(radius, 1, 4000)
-local thickness = math.clamp(tonumber(Silent.FOVThickness) or 2, 1, 12)
+local thickness = fovRingThickness(Silent.FOVThickness or 2, Silent.FOVShadow == true)
+local isStar = Silent.FOVStyle == "Star of David"
+if isStar then
+setCircleState(silentCircle, silentCircleState, Vector2.zero, 0, Silent.FOVColor, 0, false)
+updateGlowLayers(silentGlowLayers, Vector2.zero, 0, Silent.FOVColor, 0, false, false)
+updateStarFov(silentStarPools, center, radius, Silent.FOVSpin or 0, Silent.FOVColor, thickness, Silent.FOVGlow == true, true, now)
+updateOrbitMarkers(silentOrbitPools, Vector2.zero, 0, 0, Silent.FOVColor, 0, false, false, now)
+else
+updateStarFov(silentStarPools, Vector2.zero, 0, 0, Silent.FOVColor, 0, false, false, now)
 setCircleState(silentCircle, silentCircleState, center, radius, Silent.FOVColor, thickness, true)
 updateGlowLayers(silentGlowLayers, center, radius, Silent.FOVColor, thickness, Silent.FOVGlow == true, true)
+updateOrbitMarkers(silentOrbitPools, center, radius, Silent.FOVSpin or 0, Silent.FOVColor, thickness, Silent.FOVGlow == true, true, now)
+end
 end
 local function updateFovCircle()
 if not fovCircle then
@@ -13658,17 +14578,30 @@ return
 end
 local cam = Workspace.CurrentCamera
 if not cam or not Aim.Enabled or not Aim.FOVCircle then
-setCircleState(fovCircle, fovCircleState, Vector2.zero, 0, Aim.FOVColor, 1.5, false)
+setCircleState(fovCircle, fovCircleState, Vector2.zero, 0, Aim.FOVColor, 0, false)
 updateGlowLayers(fovGlowLayers, Vector2.zero, 0, Aim.FOVColor, 0, false, false)
+updateStarFov(fovStarPools, Vector2.zero, 0, 0, Aim.FOVColor, 0, false, false, os.clock())
+updateOrbitMarkers(fovOrbitPools, Vector2.zero, 0, 0, Aim.FOVColor, 0, false, false, os.clock())
 return
 end
+local now = os.clock()
 local vp = cam.ViewportSize
 local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 local radius = (vp.Y * 0.5) * math.tan(math.rad(Aim.FOV)) / math.max(math.tan(math.rad(cam.FieldOfView) * 0.5), 1e-4)
 radius = math.clamp(radius, 1, 4000)
-local thickness = 1.5
+local thickness = fovRingThickness(Aim.FOVThickness or 2, Aim.FOVShadow == true)
+local isStar = Aim.FOVStyle == "Star of David"
+if isStar then
+setCircleState(fovCircle, fovCircleState, Vector2.zero, 0, Aim.FOVColor, 0, false)
+updateGlowLayers(fovGlowLayers, Vector2.zero, 0, Aim.FOVColor, 0, false, false)
+updateStarFov(fovStarPools, center, radius, Aim.FOVSpin or 0, Aim.FOVColor, thickness, Aim.FOVGlow == true, true, now)
+updateOrbitMarkers(fovOrbitPools, Vector2.zero, 0, 0, Aim.FOVColor, 0, false, false, now)
+else
+updateStarFov(fovStarPools, Vector2.zero, 0, 0, Aim.FOVColor, 0, false, false, now)
 setCircleState(fovCircle, fovCircleState, center, radius, Aim.FOVColor, thickness, true)
 updateGlowLayers(fovGlowLayers, center, radius, Aim.FOVColor, thickness, Aim.FOVGlow == true, true)
+updateOrbitMarkers(fovOrbitPools, center, radius, Aim.FOVSpin or 0, Aim.FOVColor, thickness, Aim.FOVGlow == true, true, now)
+end
 end
 local function toggle(section, name, flag, default, callback, tooltip)
 return section:Toggle({ Name = name, Flag = flag, Default = default, Callback = callback, Tooltip = tooltip })
@@ -13703,6 +14636,7 @@ local SilentSection = CombatPage:Section({ Name = "Silent Aim", Side = 2 })
 local PredSection = CombatPage:Section({ Name = "Prediction", Side = 2 })
 local ManipSection = CombatPage:Section({ Name = "Origin Manip", Side = 2 })
 local FriendlySection = CombatPage:Section({ Name = "Target Checks", Side = 2 })
+local RageSection = CombatPage:Section({ Name = "Ragebot", Side = 2 })
 toggle(AimSection, "aimbot", "nl_aim_enabled", Aim.Enabled, function(v)
 Aim.Enabled = v
 if not v then
@@ -13725,8 +14659,20 @@ toggle(AimSection, "fov circle", "nl_aim_fovcircle", Aim.FOVCircle, function(v)
 Aim.FOVCircle = v
 end)
 toggle(AimSection, "glow fov circle", "nl_aim_fovglow", Aim.FOVGlow, function(v)
-Aim.FOVGlow = v
+Aim.FOVGlow = v == true
 end, "soft glowing halo around the fov circle")
+toggle(AimSection, "shadow", "nl_aim_fovshadow", Aim.FOVShadow, function(v)
+Aim.FOVShadow = v == true
+end, "makes the fov ring thicker")
+dropdown(AimSection, "fov style", "nl_aim_fovstyle", { "Circle", "Star of David" }, Aim.FOVStyle, function(v)
+Aim.FOVStyle = v
+end, 140)
+slider(AimSection, "fov spin", "nl_aim_fovspin", 0, 720, Aim.FOVSpin, 15, " deg/s", function(v)
+Aim.FOVSpin = v
+end)
+slider(AimSection, "fov thickness", "nl_aim_fovthickness", 0.5, 6, Aim.FOVThickness, 0.25, "", function(v)
+Aim.FOVThickness = v
+end)
 colorOption(AimSection, "fov color", "nl_aim_fovcolor", Aim.FOVColor, function(c)
 Aim.FOVColor = c
 end)
@@ -13782,12 +14728,21 @@ end)
 end
 end)
 toggle(SilentSection, "glow silent fov circle", "nl_silent_fovglow", Silent.FOVGlow, function(v)
-Silent.FOVGlow = v
+Silent.FOVGlow = v == true
 end, "soft glowing halo around the silent aim fov circle")
+toggle(SilentSection, "shadow", "nl_silent_fovshadow", Silent.FOVShadow, function(v)
+Silent.FOVShadow = v == true
+end, "makes the silent fov ring thicker")
+dropdown(SilentSection, "silent fov style", "nl_silent_fovstyle", { "Circle", "Star of David" }, Silent.FOVStyle, function(v)
+Silent.FOVStyle = v
+end, 140)
+slider(SilentSection, "silent fov spin", "nl_silent_fovspin", 0, 720, Silent.FOVSpin, 15, " deg/s", function(v)
+Silent.FOVSpin = v
+end)
 colorOption(SilentSection, "silent fov color", "nl_silent_fovcolor", Silent.FOVColor, function(c)
 Silent.FOVColor = c
 end)
-slider(SilentSection, "silent fov thickness", "nl_silent_fovthickness", 1, 6, Silent.FOVThickness, 1, "", function(v)
+slider(SilentSection, "silent fov thickness", "nl_silent_fovthickness", 0.5, 6, Silent.FOVThickness, 0.25, "", function(v)
 Silent.FOVThickness = v
 end)
 slider(SilentSection, "hit chance", "nl_silent_hitchance", 0, 100, Silent.HitChance, 1, "%", function(v)
@@ -13813,12 +14768,17 @@ Silent.Drop = v
 end)
 SilentSection:Label({ Name = "redirects shots without moving the camera" })
 SilentSection:Label({ Name = "fov circle follows camera crosshair or mouse cursor" })
+toggle(PredSection, "auto predictions", "nl_pred_auto", Pred.Auto, function(v)
+Pred.Auto = v == true
+end, "auto-enables lead + drop from live weapon stats and adapts smoothing to ping")
 slider(PredSection, "prediction scale", "nl_pred_scale", 0, 2, Pred.Scale, 0.05, "x", function(v)
 Pred.Scale = v
 end)
 slider(PredSection, "velocity smoothing", "nl_pred_smooth", 0, 0.5, Pred.Smooth, 0.01, " s", function(v)
 Pred.Smooth = v
 end)
+PredSection:Label({ Name = "auto: exact lead + drop per weapon, smoothing follows ping" })
+PredSection:Label({ Name = "scale + smoothing sliders apply while auto is off" })
 PredSection:Label({ Name = "flight time = range / weapon bullet speed" })
 PredSection:Label({ Name = "lead = target velocity x flight time" })
 PredSection:Label({ Name = "drop comp = 0.5 x bullet drop x flight time^2" })
@@ -13849,6 +14809,52 @@ end, "skip squad / party members (OgSquad etc.) in aimbot, silent aim, triggerbo
 FriendlySection:Label({ Name = "team check: ignores same-team players" })
 FriendlySection:Label({ Name = "party check: ignores your squad / party members" })
 FriendlySection:Label({ Name = "applies to aimbot, silent aim, triggerbot, anti-aim" })
+local RageKeybind
+toggle(RageSection, "ragebot", "nl_rage_enabled", Rage.Enabled, function(v)
+Rage.Enabled = v == true
+if not Rage.Enabled then
+RageCtl.hasTarget = false
+RageCtl.nextCheck = 0
+if RageCtl.down then
+RageCtl.down = false
+if rawMouseRelease then pcall(rawMouseRelease) end
+end
+end
+if RageKeybind then
+RageKeybind.Toggled = Rage.Enabled
+end
+end, "360-degree silent aim with automatic triggerbot (ignores camera FOV)")
+RageKeybind = RageSection:Keybind({
+Name = "ragebot keybind",
+Flag = "nl_rage_key",
+Default = Enum.KeyCode.T,
+Mode = "Toggle",
+Callback = function(toggled)
+local on = toggled == true
+Rage.Enabled = on
+local setter = Library.SetFlags["nl_rage_enabled"]
+if setter then
+setter(on)
+end
+if RageKeybind then
+RageKeybind.Toggled = on
+end
+end,
+})
+dropdown(RageSection, "rage target part", "nl_rage_part", { "Head", "Chest", "Nearest" }, Rage.Part, function(v)
+Rage.Part = v
+end, 120)
+dropdown(RageSection, "rage targets", "nl_rage_targets", { "AI + Players", "AI only", "Players only" }, Rage.Targets, function(v)
+Rage.Targets = v
+end, 130)
+slider(RageSection, "rage max distance", "nl_rage_maxdist", 50, 1500, Rage.MaxDistance, 5, " studs", function(v)
+Rage.MaxDistance = v
+end)
+toggle(RageSection, "rage visible check", "nl_rage_vischeck", Rage.VisCheck, function(v)
+Rage.VisCheck = v == true
+end)
+RageSection:Label({ Name = "360-degree silent aim: targets anywhere, not just in front" })
+RageSection:Label({ Name = "auto-fires when a clear target exists (uses silent prediction/drop)" })
 toggle(AASection, "anti-aim", "nl_aa_enabled", AA.Enabled, function(v)
 AA.Enabled = v
 end, "rotates your replicated character model to a fake orientation")
@@ -14003,6 +15009,7 @@ end
 pcall(updateZoomTween, now)
 if now - lastSample >= 0.05 then
 lastSample = now
+refreshAutoPrediction(now)
 for _, t in ipairs(collectTargets("AI + Players")) do
 sampleVelocity(t.char, t.root, now)
 end
@@ -14013,6 +15020,7 @@ aimErrLogged = true
 warn("[Neverlarp] aimbot error: " .. tostring(err))
 end
 pcall(updateTrigger, now)
+pcall(updateRagebot, now)
 pcall(updateTracers, now)
 pcall(updateHitWatch, now)
 pcall(updateFovCircle)
@@ -14026,6 +15034,12 @@ HitWatch = {}
 VelState = setmetatable({}, { __mode = "k" })
 if TrigCtl.down then
 TrigCtl.down = false
+if rawMouseRelease then
+pcall(rawMouseRelease)
+end
+end
+if RageCtl.down then
+RageCtl.down = false
 if rawMouseRelease then
 pcall(rawMouseRelease)
 end
@@ -14113,10 +15127,12 @@ Aim = Aim,
 ZoomTween = ZoomTween,
 Silent = Silent,
 Pred = Pred,
+AutoPred = AutoPred,
 Trigger = Trigger,
 Manip = Manip,
 AntiAim = AA,
 Friendly = Friendly,
+Rage = Rage,
 Tracers = Tracers,
 Stats = Stats,
 AimCtl = AimCtl,
@@ -14125,7 +15141,11 @@ GetWeaponStats = getWeaponStats,
 SolvePrediction = solvePrediction,
 SolveSilentShot = solveSilentShot,
 HookInstalled = HookState.installed == true,
-Fov = { Aim = fovCircle, Silent = silentCircle },
+Fov = {
+Aim = fovCircle, Silent = silentCircle,
+AimStar = fovStarPools, SilentStar = silentStarPools,
+AimOrbit = fovOrbitPools, SilentOrbit = silentOrbitPools,
+},
 RecordHit = recordHitNotification,
 GetInfoTarget = function()
 local stats = Stats
@@ -14202,6 +15222,7 @@ Outline = true,
 OutlineColor = Color3.fromRGB(0, 0, 0),
 Tracking = "Off",
 Smooth = 0.05,
+Spin = 0,
 }
 local BlurCfg = {
 Enabled = false,
@@ -14318,6 +15339,13 @@ Y = 0,
 Z = 0,
 Scale = 1,
 }
+local Visor = {
+Enabled = false,
+}
+local visorGuiSaved = {}
+local visorPartSaved = setmetatable({}, { __mode = "k" })
+local visorPartTransSaved = setmetatable({}, { __mode = "k" })
+local visorPartHidden = setmetatable({}, { __mode = "k" })
 local WSounds = {
 Pack = "Neverlose",
 Volume = 1,
@@ -14870,11 +15898,20 @@ local useX = style == "X"
 local useRing = style == "Circle" or style == "Circle + Dot"
 local useDot = style == "Dot" or style == "Cross + Dot" or style == "Circle + Dot"
 local topOff = style == "T-Shape"
+local spinDeg = tonumber(Cross.Spin) or 0
+local ca, sa = 1, 0
+if spinDeg ~= 0 then
+local ang = math.rad(spinDeg * os.clock())
+ca, sa = math.cos(ang), math.sin(ang)
+end
+local function rot(dx, dy)
+return Vector2.new(cx + dx * ca - dy * sa, cy + dx * sa + dy * ca)
+end
 local segs = {
-{ Vector2.new(cx, cy - G - L), Vector2.new(cx, cy - G), not topOff },
-{ Vector2.new(cx, cy + G), Vector2.new(cx, cy + G + L), true },
-{ Vector2.new(cx - G - L, cy), Vector2.new(cx - G, cy), true },
-{ Vector2.new(cx + G, cy), Vector2.new(cx + G + L, cy), true },
+{ rot(0, -G - L), rot(0, -G), not topOff },
+{ rot(0, G), rot(0, G + L), true },
+{ rot(-G - L, 0), rot(-G, 0), true },
+{ rot(G, 0), rot(G + L, 0), true },
 }
 for i = 1, 4 do
 local s = segs[i]
@@ -14886,10 +15923,10 @@ local d = 0.70710678
 local xg = G * d
 local xl = L * d
 local xsegs = {
-{ Vector2.new(cx - xg - xl, cy - xg - xl), Vector2.new(cx - xg, cy - xg) },
-{ Vector2.new(cx + xg, cy + xg), Vector2.new(cx + xg + xl, cy + xg + xl) },
-{ Vector2.new(cx - xg - xl, cy + xg + xl), Vector2.new(cx - xg, cy + xg) },
-{ Vector2.new(cx + xg, cy - xg), Vector2.new(cx + xg + xl, cy - xg - xl) },
+{ rot(-xg - xl, -xg - xl), rot(-xg, -xg) },
+{ rot(xg, xg), rot(xg + xl, xg + xl) },
+{ rot(-xg - xl, xg + xl), rot(-xg, xg) },
+{ rot(xg, -xg), rot(xg + xl, -xg - xl) },
 }
 for i = 1, 4 do
 local s = xsegs[i]
@@ -16145,6 +17182,10 @@ end
 end
 if part.Parent then
 pcall(function()
+if orig.hidGlass then
+part.Transparency = orig.trans or 0
+orig.hidGlass = false
+end
 if not keepLtm then
 part.LocalTransparencyModifier = orig.ltm or 0
 end
@@ -16205,10 +17246,15 @@ if c:IsA("SurfaceAppearance") then
 sas[#sas + 1] = c
 end
 end
+local pname = string.lower(tostring(part.Name or ""))
 saved = {
 ltm = (part.LocalTransparencyModifier < 0.95) and part.LocalTransparencyModifier or 0,
 mat = part.Material,
 color = part.Color,
+trans = part.Transparency,
+isGlass = string.find(pname, "glass", 1, true) ~= nil
+or string.find(pname, "lens", 1, true) ~= nil
+or string.find(pname, "window", 1, true) ~= nil,
 sas = sas,
 }
 vmTexSaved[part] = saved
@@ -16319,6 +17365,25 @@ elseif rescan then
 ensureVmTexSaved(d, true)
 saved.initialized = false
 end
+if saved.isGlass and aiming and scopeRemoved then
+if not saved.hidGlass then
+saved.trans = saved.trans or d.Transparency
+saved.hidGlass = true
+end
+if d.Transparency ~= 1 then
+d.Transparency = 1
+end
+if d.LocalTransparencyModifier ~= 1 then
+d.LocalTransparencyModifier = 1
+end
+else
+if saved.hidGlass then
+d.Transparency = saved.trans or 0
+if d.LocalTransparencyModifier ~= (saved.ltm or 0) then
+d.LocalTransparencyModifier = saved.ltm or 0
+end
+saved.hidGlass = false
+end
 local wantMat = useMat and mat or saved.mat
 local wantColor = useMat and (vmColor or saved.color) or saved.color
 if not saved.initialized or saved.keyMat ~= mat or saved.keyUse ~= useMat
@@ -16341,6 +17406,7 @@ saved.initialized = true
 end
 if enforceLtm and d.LocalTransparencyModifier ~= wantLtm then
 d.LocalTransparencyModifier = wantLtm
+end
 end
 end
 end
@@ -16373,6 +17439,98 @@ end
 local function applyDeltaCFrame(part, cf)
 part.CFrame = cf
 end
+local function updateRemoveVisor()
+local enabled = Visor.Enabled == true
+local lp = LocalPlayer
+local pg = lp and lp:FindFirstChild("PlayerGui")
+local gui = pg and pg:FindFirstChild("OgVisor")
+if gui and gui:IsA("ScreenGui") then
+if enabled then
+if visorGuiSaved[gui] == nil then
+visorGuiSaved[gui] = gui.Enabled
+end
+if gui.Enabled then
+pcall(function()
+gui.Enabled = false
+end)
+end
+local snd = gui:FindFirstChild("Catch")
+if snd and snd:IsA("Sound") and snd.Playing then
+pcall(function()
+snd:Stop()
+end)
+end
+elseif visorGuiSaved[gui] ~= nil then
+if visorGuiSaved[gui] == true then
+pcall(function()
+gui.Enabled = true
+end)
+end
+visorGuiSaved[gui] = nil
+end
+end
+local char = lp and lp.Character
+local gear = char and char:FindFirstChild("OgGear_HelmetAltyn")
+local activeParts = {}
+if enabled and char then
+for _, d in ipairs(char:GetDescendants()) do
+if d:IsA("BasePart") then
+local n = string.lower(d.Name)
+local isVisor = (gear and d:IsDescendantOf(gear)
+and (string.find(n, "shield", 1, true) or string.find(n, "glass", 1, true) or string.find(n, "visor", 1, true)))
+or string.find(n, "altyn_shield", 1, true)
+or string.find(n, "altyn_glass", 1, true)
+if isVisor then
+activeParts[d] = true
+if visorPartSaved[d] == nil then
+visorPartSaved[d] = d.LocalTransparencyModifier
+end
+if visorPartTransSaved[d] == nil then
+visorPartTransSaved[d] = d.Transparency
+end
+if d.LocalTransparencyModifier ~= 1 then
+d.LocalTransparencyModifier = 1
+end
+if d.Transparency ~= 1 then
+d.Transparency = 1
+end
+visorPartHidden[d] = true
+end
+end
+end
+end
+for d in pairs(visorPartHidden) do
+if not activeParts[d] then
+if d.Parent then
+local orig = visorPartSaved[d]
+if orig ~= nil then
+pcall(function()
+d.LocalTransparencyModifier = orig
+end)
+end
+local origT = visorPartTransSaved[d]
+if origT ~= nil then
+pcall(function()
+d.Transparency = origT
+end)
+end
+end
+visorPartHidden[d] = nil
+visorPartSaved[d] = nil
+visorPartTransSaved[d] = nil
+end
+end
+end
+local VISOR_BIND = "NL_RemoveVisor"
+pcall(function()
+RunService:UnbindFromRenderStep(VISOR_BIND)
+end)
+RunService:BindToRenderStep(VISOR_BIND, Enum.RenderPriority.Last.Value, function()
+if stopped then
+return
+end
+pcall(updateRemoveVisor)
+end)
 local function updateViewmodel()
 if not VM.Enabled then
 return
@@ -16439,17 +17597,17 @@ setter(color)
 end,
 })
 end
-local OverlayPage = (NL and NL.VisualsPage) or Window:Page({ Name = "Visuals", Columns = 3 })
+local OverlayPage = (NL and NL.VisualsPage) or Window:Page({ Name = "Visuals", Columns = 2 })
 local CrossSection = OverlayPage:Section({ Name = "Crosshair", Side = 1 })
 local SlineSection = OverlayPage:Section({ Name = "Snapline", Side = 1 })
 local ChamsSection = OverlayPage:Section({ Name = "Blinding Chams", Side = 2 })
-local TracerSection = OverlayPage:Section({ Name = "Bullet Tracers", Side = 3 })
-local VMSection = OverlayPage:Section({ Name = "Viewmodel Changer", Side = 3 })
-local SoundSection = OverlayPage:Section({ Name = "Weapon Sounds", Side = 3 })
+local TracerSection = OverlayPage:Section({ Name = "Bullet Tracers", Side = 2 })
+local VMSection = OverlayPage:Section({ Name = "Viewmodel Changer", Side = 2 })
+local SoundSection = OverlayPage:Section({ Name = "Weapon Sounds", Side = 2 })
 local OofSection = OverlayPage:Section({ Name = "OOF Arrows", Side = 1 })
-local ExtractSection = OverlayPage:Section({ Name = "Extract ESP", Side = 1 })
-local BlurSection = OverlayPage:Section({ Name = "Screen Blur", Side = 3 })
-local NotifySection = OverlayPage:Section({ Name = "Hit / Kill Notifications", Side = 3 })
+local ExtractSection = OverlayPage:Section({ Name = "Extract ESP", Side = 2 })
+local BlurSection = OverlayPage:Section({ Name = "Screen Blur", Side = 1 })
+local NotifySection = OverlayPage:Section({ Name = "Hit / Kill Notifications", Side = 2 })
 local OverlayColorsSection = OverlayPage:Section({ Name = "Overlay Colors", Side = 2 })
 toggle(CrossSection, "crosshair", "nl_cross_enabled", Cross.Enabled, function(v)
 Cross.Enabled = v
@@ -16463,6 +17621,9 @@ crossPos = nil
 end, 140)
 slider(CrossSection, "tracking smooth", "nl_cross_smooth", 0, 0.3, Cross.Smooth, 0.01, " s", function(v)
 Cross.Smooth = v
+end)
+slider(CrossSection, "spin", "nl_cross_spin", 0, 720, Cross.Spin, 15, " deg/s", function(v)
+Cross.Spin = v
 end)
 slider(CrossSection, "length", "nl_cross_length", 1, 40, Cross.Length, 1, " px", function(v)
 Cross.Length = v
@@ -16494,6 +17655,10 @@ if misc and misc.ThirdPerson then
 misc.ThirdPerson.NoScope = v == true
 end
 end, "hides the game's dark scope overlay and red scope reticle (first person and third person) so chams / ESP stay clear")
+toggle(CrossSection, "remove visor", "nl_remove_visor", Visor.Enabled, function(v)
+Visor.Enabled = v == true
+pcall(updateRemoveVisor)
+end, "removes Altyn helmet visor/glass and visor screen effects")
 toggle(CrossSection, "scope reticle", "nl_scope_cross", ScopeCross.Enabled, function(v)
 ScopeCross.Enabled = v
 end, "light -I- scope reticle with center gap shown while scoping / ADS")
@@ -16693,6 +17858,9 @@ dropdown(TracerSection, "path", "nl_tracer_shape", { "Straight", "Curved", "Ligh
 setTracer("Path", v)
 setTracer("Shape", v)
 end, 130)
+toggle(TracerSection, "Randomisation", "nl_tracer_randomisation", TracerCfg.Randomisation == true, function(v)
+setTracer("Randomisation", v == true)
+end, "random tracer jumps in random directions and random thickness/volume each shot")
 slider(TracerSection, "speed", "nl_tracer_speed", 200, 3000, tonumber(TracerCfg.Speed) or 900, 50, " st/s", function(v)
 setTracer("Speed", v)
 end)
@@ -16883,6 +18051,11 @@ stopped = true
 pcall(function()
 RunService:UnbindFromRenderStep(VM_TEX_BIND)
 end)
+pcall(function()
+RunService:UnbindFromRenderStep(VISOR_BIND)
+end)
+Visor.Enabled = false
+pcall(updateRemoveVisor)
 VM.Enabled = false
 pcall(updateViewmodel)
 pcall(restoreViewmodelTexture, false, true)
@@ -16938,6 +18111,7 @@ Cross = Cross,
 Snapline = Sline,
 Chams = Chams,
 Viewmodel = VM,
+Visor = Visor,
 Sounds = WSounds,
 Oof = OOF,
 Extract = Extract,
@@ -17017,10 +18191,15 @@ local Keyfinder = {
 Enabled = true,
 WorldCards = true,
 Panel = true,
+Lootbox = true,
 Names = true,
 Distance = true,
 MaxDistance = 1000,
 Color = Color3.fromRGB(120, 220, 255),
+}
+local ForceOpen = {
+Enabled = false,
+MaxDistance = 90,
 }
 local KeycardView = {
 Enabled = true,
@@ -17064,7 +18243,14 @@ local lastLootRefresh = 0
 local lastCorpseRefresh = 0
 local lastKeyroomRefresh = 0
 local lastKeyInvRefresh = 0
+local lastForceOpenAt = 0
+local forcePromptCooldowns = {}
 local keyInvCounts = {
+blue = { count = 0, uses = 0 },
+green = { count = 0, uses = 0 },
+red = { count = 0, uses = 0 },
+}
+local lootboxKeyCounts = {
 blue = { count = 0, uses = 0 },
 green = { count = 0, uses = 0 },
 red = { count = 0, uses = 0 },
@@ -17072,6 +18258,7 @@ red = { count = 0, uses = 0 },
 local keyfinderGui = nil
 local keyfinderLabels = {}
 local keyfinderSub = nil
+local keyfinderLootLabel = nil
 local keyfinderDrag = { active = false, ox = 0, oy = 0 }
 local keyfinderPanelPos = { X = 300, Y = 120 }
 local lastRender = 0
@@ -17908,6 +19095,121 @@ local dst = keyInvCounts[word]
 dst.count = type(r) == "table" and (tonumber(r.count) or 0) or 0
 dst.uses = type(r) == "table" and (tonumber(r.uses) or 0) or 0
 end
+local lootFn = NL.GetLootboxKeycardCounts
+local lootRes = nil
+if type(lootFn) == "function" then
+local okL, rL = pcall(lootFn)
+if okL and type(rL) == "table" then
+lootRes = rL
+end
+end
+for _, word in ipairs(CARD_ORDER) do
+local r = lootRes and lootRes[word] or nil
+local dst = lootboxKeyCounts[word]
+dst.count = type(r) == "table" and (tonumber(r.count) or 0) or 0
+dst.uses = type(r) == "table" and (tonumber(r.uses) or 0) or 0
+end
+end
+local function triggerUsePrompt(prompt)
+if not (prompt and prompt.Parent) then
+return
+end
+pcall(function()
+if prompt.HoldDuration ~= 0 then
+prompt.HoldDuration = 0
+end
+if not prompt.Enabled then
+prompt.Enabled = true
+end
+if prompt.MaxActivationDistance < 100000 then
+prompt.MaxActivationDistance = 100000
+end
+if prompt.RequiresLineOfSight then
+prompt.RequiresLineOfSight = false
+end
+end)
+local fired = false
+if type(fireproximityprompt) == "function" then
+fired = pcall(fireproximityprompt, prompt)
+end
+if not fired then
+pcall(function()
+prompt:InputHoldBegin()
+prompt:InputHoldEnd()
+end)
+end
+end
+local function refreshForceOpen(now)
+if not ForceOpen.Enabled then
+if next(forcePromptCooldowns) ~= nil then
+table.clear(forcePromptCooldowns)
+end
+return
+end
+if now - lastForceOpenAt < 0.2 then
+return
+end
+lastForceOpenAt = now
+local lp = game:GetService("Players").LocalPlayer
+local char = lp and lp.Character
+local root = char and (char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart)
+if not root then
+return
+end
+local maxDist = math.max(tonumber(ForceOpen.MaxDistance) or 90, 1)
+local seenPrompts = {}
+local function firePromptOnce(prompt)
+if not (prompt and prompt:IsA("ProximityPrompt")) or seenPrompts[prompt] then
+return
+end
+seenPrompts[prompt] = true
+if not forcePromptCooldowns[prompt] then
+forcePromptCooldowns[prompt] = true
+triggerUsePrompt(prompt)
+end
+end
+local function scanDoor(inst)
+if not (inst and isInWorkspace(inst)) or doorOpened(inst) then
+return
+end
+local ad = keyroomAdornee(inst)
+local pos = ad and ad.Position
+if not pos or (pos - root.Position).Magnitude > maxDist then
+return
+end
+local found = false
+for _, d in ipairs(inst:GetDescendants()) do
+if d:IsA("ProximityPrompt") then
+found = true
+firePromptOnce(d)
+end
+end
+if not found then
+local ok, prompts = pcall(function()
+return CollectionService:GetTagged("OgUsePrompt")
+end)
+if ok and type(prompts) == "table" then
+for _, p in ipairs(prompts) do
+if p:IsA("ProximityPrompt") and isInWorkspace(p) then
+local ppos = worldPosOf(p)
+if ppos and (ppos - pos).Magnitude <= 16 then
+firePromptOnce(p)
+end
+end
+end
+end
+end
+end
+for _, tag in ipairs({ "OgCardDoor", "OgCardReader" }) do
+local ok, tagged = pcall(function()
+return CollectionService:GetTagged(tag)
+end)
+if ok and type(tagged) == "table" then
+for _, inst in ipairs(tagged) do
+scanDoor(inst)
+end
+end
+end
 end
 local function getWorldGuiParent()
 local ok, hui = pcall(function()
@@ -17943,7 +19245,7 @@ root.BackgroundColor3 = Color3.fromRGB(14, 15, 19)
 root.BackgroundTransparency = 0.08
 root.BorderSizePixel = 0
 root.Position = UDim2.fromOffset(keyfinderPanelPos.X, keyfinderPanelPos.Y)
-root.Size = UDim2.fromOffset(340, 104)
+root.Size = UDim2.fromOffset(340, 122)
 root.Active = true
 root.Parent = gui
 local corner = Instance.new("UICorner")
@@ -17990,6 +19292,17 @@ lbl.Text = string.upper(word) .. "  --"
 lbl.Parent = root
 keyfinderLabels[word] = lbl
 end
+local lootLbl = Instance.new("TextLabel")
+lootLbl.BackgroundTransparency = 1
+lootLbl.Position = UDim2.fromOffset(12, 96)
+lootLbl.Size = UDim2.new(1, -24, 0, 16)
+lootLbl.Font = Enum.Font.Code
+lootLbl.TextSize = 12
+lootLbl.TextXAlignment = Enum.TextXAlignment.Left
+lootLbl.TextColor3 = Color3.fromRGB(255, 220, 120)
+lootLbl.Text = "LOOTBOX  no keycards"
+lootLbl.Parent = root
+keyfinderLootLabel = lootLbl
 root.InputBegan:Connect(function(input)
 if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 keyfinderDrag.active = true
@@ -18063,6 +19376,36 @@ end
 local text = string.format("carried  ·  nearest room (studs)  ·  ground %d", ground)
 if keyfinderSub.Text ~= text then
 keyfinderSub.Text = text
+end
+end
+if keyfinderLootLabel then
+if Keyfinder.Lootbox == false then
+if keyfinderLootLabel.Visible then
+keyfinderLootLabel.Visible = false
+end
+else
+if not keyfinderLootLabel.Visible then
+keyfinderLootLabel.Visible = true
+end
+local lbParts = {}
+for _, word in ipairs(CARD_ORDER) do
+local cnt = lootboxKeyCounts[word]
+if cnt and cnt.count > 0 then
+lbParts[#lbParts + 1] = string.format("%s x%d (%d uses)",
+string.upper(word), cnt.count, math.floor(cnt.uses + 0.5))
+end
+end
+local lootText
+if #lbParts > 0 then
+lootText = "LOOTBOX  " .. table.concat(lbParts, "  |  ")
+keyfinderLootLabel.TextColor3 = Color3.fromRGB(255, 230, 130)
+else
+lootText = "LOOTBOX  no keycards"
+keyfinderLootLabel.TextColor3 = Color3.fromRGB(150, 154, 168)
+end
+if keyfinderLootLabel.Text ~= lootText then
+keyfinderLootLabel.Text = lootText
+end
 end
 end
 end
@@ -18226,6 +19569,7 @@ refreshLoot(now)
 refreshCorpses(now)
 refreshKeyrooms(now)
 refreshKeyInventory(now)
+refreshForceOpen(now)
 if now - lastRender < 0.1 then
 return
 end
@@ -18279,7 +19623,7 @@ Name = name, Flag = flag, Items = options, Default = default,
 Multi = true, Size = 160, MaxSize = 210, Callback = callback,
 })
 end
-local ItemLootSection = VisualsPage:Section({ Name = "Item & Loot ESP", Side = 1 })
+local ItemLootSection = VisualsPage:Section({ Name = "Item & Loot ESP", Side = 2 })
 local CorpseSection = VisualsPage:Section({ Name = "Corpse ESP", Side = 2 })
 toggle(ItemLootSection, "item esp", "nl_item_enabled", Items.Enabled, function(v)
 Items.Enabled = v
@@ -18410,6 +19754,9 @@ if not v then
 clearBucket("keycard")
 end
 end, "highlight loose keycards on the ground (blue / green / red)")
+toggle(KeySection, "keyfinder lootbox", "nl_keyfinder_lootbox", Keyfinder.Lootbox, function(v)
+Keyfinder.Lootbox = v == true
+end, "shows keycards currently inside the opened lootbox / crate")
 toggle(KeySection, "keyfinder names", "nl_keyfinder_names", Keyfinder.Names, function(v)
 Keyfinder.Names = v == true
 end)
@@ -18428,9 +19775,18 @@ if keyfinderGui then
 keyfinderGui.Enabled = Keyfinder.Panel == true and Keyfinder.Enabled == true
 end
 end, "draggable panel with carried keycards, uses and nearest locked room")
+toggle(KeySection, "force open keycard", "nl_keyrooms_force_open", ForceOpen.Enabled, function(v)
+ForceOpen.Enabled = v == true
+if not v then
+table.clear(forcePromptCooldowns)
+end
+end, "auto-triggers card door / reader prompts without needing to press them yourself")
+slider(KeySection, "force open max distance", "nl_keyrooms_force_dist", 10, 2000, ForceOpen.MaxDistance, 5, " studs", function(v)
+ForceOpen.MaxDistance = v
+end)
 KeySection:Label({ Name = "keyrooms = OgCardDoor / OgCardReader with blue / green / red labels" })
 KeySection:Label({ Name = "keyfinder = loose keycards + carried counts / uses + nearest room" })
-KeySection:Label({ Name = "opened doors are detected from the Opened attribute" })
+KeySection:Label({ Name = "force open triggers card prompts when near (server must accept)" })
 createKeyfinderPanel()
 Library:Connect(RunService.RenderStepped, function()
 local ok, err = pcall(updateWorldESP, os.clock())
@@ -18449,6 +19805,8 @@ table.clear(LootSet)
 table.clear(CorpseSet)
 table.clear(KeycardSet)
 table.clear(KeyroomSet)
+ForceOpen.Enabled = false
+table.clear(forcePromptCooldowns)
 if keyfinderGui then
 pcall(function()
 keyfinderGui:Destroy()
@@ -18457,6 +19815,7 @@ keyfinderGui = nil
 end
 keyfinderLabels = {}
 keyfinderSub = nil
+keyfinderLootLabel = nil
 keyfinderDrag.active = false
 end
 local baseUnload = Library.Unload
@@ -18470,6 +19829,7 @@ Loot = Loot,
 Corpses = Corpses,
 Keyrooms = Keyrooms,
 Keyfinder = Keyfinder,
+ForceOpen = ForceOpen,
 KeycardView = KeycardView,
 Rarity = Rarity,
 RarityOrder = RARITY_ORDER,
@@ -21087,6 +22447,207 @@ WeatherState.bolts = nil
 end
 end
 end
+local WorldEnv = {
+TimeMode = "Default",
+Hour = 12,
+Darkness = 0,
+LightsOff = false,
+NoFog = false,
+}
+local WorldEnvState = {
+saved = nil,
+envCc = nil,
+fogAtmo = nil,
+lightsSaved = {},
+lightConn = nil,
+}
+local WORLD_TIME_PRESETS = {
+Dawn = 6,
+Morning = 9,
+Noon = 12,
+Afternoon = 15,
+Dusk = 18,
+Night = 21,
+Midnight = 0,
+}
+local function restoreWorldEnv()
+local lighting = game:GetService("Lighting")
+local st = WorldEnvState
+if st.saved then
+local base = st.saved
+pcall(function()
+lighting.ClockTime = base.ClockTime
+lighting.Brightness = base.Brightness
+lighting.Ambient = base.Ambient
+lighting.OutdoorAmbient = base.OutdoorAmbient
+lighting.FogEnd = base.FogEnd
+lighting.FogStart = base.FogStart
+end)
+end
+if st.envCc then
+pcall(function() st.envCc:Destroy() end)
+st.envCc = nil
+end
+if st.fogAtmo then
+for a, props in pairs(st.fogAtmo) do
+if a.Parent then
+for k, v in pairs(props) do
+pcall(function() a[k] = v end)
+end
+end
+end
+st.fogAtmo = nil
+end
+st.saved = nil
+end
+local function applyLightsOff(on)
+local st = WorldEnvState
+if on then
+local function killLight(l)
+if st.lightsSaved[l] == nil then
+st.lightsSaved[l] = l.Enabled
+end
+if l.Enabled then
+l.Enabled = false
+end
+end
+for _, d in ipairs(Workspace:GetDescendants()) do
+if d:IsA("PointLight") or d:IsA("SpotLight") or d:IsA("SurfaceLight") then
+killLight(d)
+end
+end
+if not st.lightConn then
+st.lightConn = Workspace.DescendantAdded:Connect(function(d)
+if WorldEnv.LightsOff and (d:IsA("PointLight") or d:IsA("SpotLight") or d:IsA("SurfaceLight")) then
+pcall(function()
+st.lightsSaved[d] = d.Enabled
+d.Enabled = false
+end)
+end
+end)
+end
+else
+if st.lightConn then
+pcall(function() st.lightConn:Disconnect() end)
+st.lightConn = nil
+end
+for l, orig in pairs(st.lightsSaved) do
+if l.Parent then
+pcall(function() l.Enabled = orig end)
+end
+end
+st.lightsSaved = {}
+end
+end
+local function applyWorldEnvironment()
+local lighting = game:GetService("Lighting")
+local st = WorldEnvState
+local presetHour = WORLD_TIME_PRESETS[WorldEnv.TimeMode]
+local wantHour = nil
+if WorldEnv.TimeMode == "Custom" then
+wantHour = math.clamp(tonumber(WorldEnv.Hour) or 12, 0, 24)
+elseif presetHour then
+wantHour = presetHour
+end
+local dark = math.clamp((tonumber(WorldEnv.Darkness) or 0) / 100, 0, 1)
+local noFog = WorldEnv.NoFog == true
+local active = wantHour ~= nil or dark > 0.001 or noFog or WorldEnv.LightsOff == true
+if not active then
+if st.saved or st.envCc or st.fogAtmo then
+restoreWorldEnv()
+end
+return
+end
+if not st.saved then
+local ok, snap = pcall(function()
+return {
+ClockTime = lighting.ClockTime,
+Brightness = lighting.Brightness,
+Ambient = lighting.Ambient,
+OutdoorAmbient = lighting.OutdoorAmbient,
+FogEnd = lighting.FogEnd,
+FogStart = lighting.FogStart,
+}
+end)
+if ok then
+st.saved = snap
+end
+end
+local base = st.saved
+if base then
+pcall(function()
+lighting.ClockTime = wantHour or base.ClockTime
+lighting.Brightness = base.Brightness * (1 - dark * 0.9)
+lighting.Ambient = base.Ambient:Lerp(Color3.new(0, 0, 0), dark * 0.85)
+lighting.OutdoorAmbient = base.OutdoorAmbient:Lerp(Color3.new(0, 0, 0), dark * 0.85)
+end)
+if dark > 0.001 then
+if not st.envCc or not st.envCc.Parent then
+local ok, cc = pcall(function()
+local c = Instance.new("ColorCorrectionEffect")
+c.Name = "NL_EnvColor"
+c.Parent = lighting
+return c
+end)
+if ok then
+st.envCc = cc
+end
+end
+if st.envCc then
+pcall(function()
+st.envCc.Enabled = true
+st.envCc.Brightness = -0.35 * dark
+st.envCc.Contrast = 0.12 * dark
+st.envCc.Saturation = -0.20 * dark
+st.envCc.TintColor = Color3.fromRGB(120, 140, 175)
+end)
+end
+elseif st.envCc then
+pcall(function() st.envCc:Destroy() end)
+st.envCc = nil
+end
+end
+if noFog then
+st.fogAtmo = st.fogAtmo or {}
+local atmo = lighting:FindFirstChildOfClass("Atmosphere")
+if atmo and not st.fogAtmo[atmo] then
+local props = {}
+for _, k in ipairs({ "Density", "Offset", "Glare", "Haze" }) do
+local ok, v = pcall(function() return atmo[k] end)
+if ok then
+props[k] = v
+end
+end
+st.fogAtmo[atmo] = props
+end
+if atmo then
+pcall(function()
+atmo.Density = 0
+atmo.Haze = 0
+atmo.Glare = 0
+end)
+end
+pcall(function()
+lighting.FogEnd = 1e9
+lighting.FogStart = 0
+end)
+elseif st.fogAtmo then
+for a, props in pairs(st.fogAtmo) do
+if a.Parent then
+for k, v in pairs(props) do
+pcall(function() a[k] = v end)
+end
+end
+end
+st.fogAtmo = nil
+if base then
+pcall(function()
+lighting.FogEnd = base.FogEnd
+lighting.FogStart = base.FogStart
+end)
+end
+end
+end
 local function updateWorld()
 local now = os.clock()
 if now - (WorldSaved.lastTick or 0) < 0.1 then
@@ -21102,7 +22663,7 @@ end
 if WorldCfg.NoFlash then
 local lighting = game:GetService("Lighting")
 for _, e in ipairs(lighting:GetChildren()) do
-if e:IsA("ColorCorrectionEffect") then
+if e:IsA("ColorCorrectionEffect") and e.Name ~= "NL_EnvColor" then
 if WorldSaved.cc[e] == nil then
 WorldSaved.cc[e] = { enabled = e.Enabled, brightness = e.Brightness, contrast = e.Contrast, saturation = e.Saturation }
 end
@@ -21188,6 +22749,7 @@ end
 else
 WorldSaved.nadeSnap = nil
 end
+pcall(applyWorldEnvironment)
 end
 toggle(WorldSection, "no grass", "nl_world_nograss", WorldCfg.NoGrass, function(v)
 WorldCfg.NoGrass = v
@@ -21207,6 +22769,57 @@ WorldSection:Label({ Name = "terrain decoration + lowest roblox quality preset" 
 WorldFxSection:Label({ Name = "no flashbang: kills white-out / explosion flinch effects" })
 WorldFxSection:Label({ Name = "remove nade damage: reverts explosion HP loss client-side" })
 WorldFxSection:Label({ Name = "world features apply immediately and restore on off" })
+local WorldEnvSection = WorldPage:Section({ Name = "Time & Lighting", Side = 1 })
+local envSyncing = false
+local envTimeDropdown, envHourSlider
+envTimeDropdown = dropdown(WorldEnvSection, "time of day", "nl_world_time", { "Default", "Dawn", "Morning", "Noon", "Afternoon", "Dusk", "Night", "Midnight", "Custom" }, WorldEnv.TimeMode, function(v)
+WorldEnv.TimeMode = v
+if envSyncing then
+return
+end
+local h = WORLD_TIME_PRESETS[v]
+if h and envHourSlider then
+WorldEnv.Hour = h
+envSyncing = true
+envHourSlider:Set(h)
+envSyncing = false
+end
+applyWorldEnvironment()
+end, 130)
+envSyncing = true
+envHourSlider = slider(WorldEnvSection, "clock hour", "nl_world_hour", 0, 24, WorldEnv.Hour, 0.5, " h", function(v)
+WorldEnv.Hour = v
+if envSyncing then
+return
+end
+if WorldEnv.TimeMode ~= "Custom" then
+WorldEnv.TimeMode = "Custom"
+if envTimeDropdown then
+envSyncing = true
+envTimeDropdown:Set("Custom")
+envSyncing = false
+end
+end
+applyWorldEnvironment()
+end)
+envSyncing = false
+slider(WorldEnvSection, "darkness", "nl_world_darkness", 0, 100, WorldEnv.Darkness, 1, "%", function(v)
+WorldEnv.Darkness = v
+applyWorldEnvironment()
+end)
+toggle(WorldEnvSection, "lights off", "nl_world_lights_off", WorldEnv.LightsOff, function(v)
+WorldEnv.LightsOff = v == true
+applyLightsOff(WorldEnv.LightsOff)
+applyWorldEnvironment()
+end)
+toggle(WorldEnvSection, "no fog", "nl_world_nofog", WorldEnv.NoFog, function(v)
+WorldEnv.NoFog = v == true
+applyWorldEnvironment()
+end)
+WorldEnvSection:Label({ Name = "time of day: sets Lighting ClockTime (restores on Default)" })
+WorldEnvSection:Label({ Name = "darkness: dims brightness/ambient + dark color grade" })
+WorldEnvSection:Label({ Name = "lights off: disables map PointLight/SpotLight/SurfaceLight" })
+WorldEnvSection:Label({ Name = "no fog: clears Atmosphere density/haze + fog range" })
 local WorldWeatherSection = WorldPage:Section({ Name = "Ambience & Weather", Side = 2 })
 dropdown(WorldWeatherSection, "ambience", "nl_world_ambience", { "Default", "Dusk", "Midnight", "Dawn", "Overcast", "Foggy", "Neon" }, WeatherCfg.Ambience, function(v)
 WeatherCfg.Ambience = v
@@ -21356,6 +22969,12 @@ end
 local function tpRestoreGameScope()
 tpSetGameScopeHidden(false, false)
 end
+local function tpIsScopeGlass(part)
+local n = string.lower(tostring(part and part.Name or ""))
+return string.find(n, "glass", 1, true) ~= nil
+or string.find(n, "lens", 1, true) ~= nil
+or string.find(n, "window", 1, true) ~= nil
+end
 local function tpReleaseHiddenSight()
 if TP.hiddenSight then
 for part in pairs(TP.hiddenSight) do
@@ -21381,34 +23000,46 @@ aim = tonumber(st.u70.aim) or 0
 end
 tpSetGameScopeHidden(true, ThirdPerson.Enabled == true or aim > 0.05)
 if ThirdPerson.NoScope ~= false and not ThirdPerson.Enabled and aim > 0.05 then
-tpReleaseHiddenSight()
+if TP.hiddenSight then
+for part in pairs(TP.hiddenSight) do
+if not (part.Parent and tpIsScopeGlass(part)) then
+TP.hiddenSight[part] = nil
+end
+end
+end
 local ov = Workspace:FindFirstChild("OgView")
 if ov then
 local vg = ov:FindFirstChild("ViewGun")
-if vg then
-for _, p in ipairs(vg:GetDescendants()) do
-if p:IsA("BasePart") and p.LocalTransparencyModifier > 0 then
+local function handlePart(p)
+if not p:IsA("BasePart") then
+return
+end
+if tpIsScopeGlass(p) then
+if not TP.hiddenSight then
+TP.hiddenSight = setmetatable({}, { __mode = "k" })
+end
+TP.hiddenSight[p] = true
+if p.LocalTransparencyModifier ~= 1 then
+pcall(function()
+p.LocalTransparencyModifier = 1
+end)
+end
+elseif p.LocalTransparencyModifier > 0 then
 pcall(function()
 p.LocalTransparencyModifier = 0
 end)
 end
+end
+if vg then
+for _, p in ipairs(vg:GetDescendants()) do
+handlePart(p)
 end
 end
 for _, c in ipairs(ov:GetChildren()) do
 if c ~= vg then
-if c:IsA("BasePart") then
-if c.LocalTransparencyModifier > 0 then
-pcall(function()
-c.LocalTransparencyModifier = 0
-end)
-end
-end
+handlePart(c)
 for _, p in ipairs(c:GetDescendants()) do
-if p:IsA("BasePart") and p.LocalTransparencyModifier > 0 then
-pcall(function()
-p.LocalTransparencyModifier = 0
-end)
-end
+handlePart(p)
 end
 end
 end
@@ -21954,6 +23585,10 @@ end)
 jumpSightOrig = nil
 end
 WorldCfg.NoGrass, WorldCfg.NoFlash, WorldCfg.NoNade, WorldCfg.LowGFX = false, false, false, false
+WorldEnv.TimeMode, WorldEnv.Hour, WorldEnv.Darkness = "Default", 12, 0
+WorldEnv.LightsOff, WorldEnv.NoFog = false, false
+pcall(applyLightsOff, false)
+pcall(restoreWorldEnv)
 WeatherCfg.Mode, WeatherCfg.Ambience = "Off", "Default"
 SkyCfg.Preset = "Default"
 pcall(stopWeather)
@@ -21980,6 +23615,8 @@ return ThirdPerson.Enabled == true
 end,
 Inf = Inf,
 Tweaks = Tweaks,
+WorldEnv = WorldEnv,
+ApplyWorldEnvironment = applyWorldEnvironment,
 ApplyTweaks = applyTweaks,
 ApplyEngineTweaks = applyEngineTweaks,
 HealEngineNaN = healEngineNaN,
@@ -22370,6 +24007,10 @@ local BUNDLED_DEFAULTS = {
 ["nl_aim_fovcircle"] = false,
 ["nl_aim_fovcolor"] = { ["Color"] = "#ffffff", ["Alpha"] = 1 },
 ["nl_aim_fovcolor_Dropdown"] = "HEX",
+["nl_aim_fovshadow"] = false,
+["nl_aim_fovspin"] = 0,
+["nl_aim_fovstyle"] = "Circle",
+["nl_aim_fovthickness"] = 2,
 ["nl_tweak_instantaim"] = false,
 ["nl_aim_key"] = { ["Key"] = "Enum.KeyCode.Backspace", ["Mode"] = "Hold" },
 ["nl_aim_maxdist"] = 600,
@@ -22415,6 +24056,7 @@ local BUNDLED_DEFAULTS = {
 ["nl_cross_outline_color"] = { ["Color"] = "#000000", ["Alpha"] = 1 },
 ["nl_cross_outline_color_Dropdown"] = "HEX",
 ["nl_cross_smooth"] = 0.05,
+["nl_cross_spin"] = 0,
 ["nl_cross_style"] = "Cross + Dot",
 ["nl_cross_thickness"] = 2,
 ["nl_cross_tracking"] = "Off",
@@ -22434,6 +24076,7 @@ local BUNDLED_DEFAULTS = {
 ["nl_esp_enemy_color"] = { ["Color"] = "#ff4646", ["Alpha"] = 1 },
 ["nl_esp_enemy_color_Dropdown"] = "HEX",
 ["nl_esp_flags"] = false,
+["nl_esp_font"] = "Look Default",
 ["nl_esp_headdot"] = false,
 ["nl_esp_headdot_size"] = 6,
 ["nl_esp_hidden_color"] = { ["Color"] = "#ff4646", ["Alpha"] = 1 },
@@ -22477,6 +24120,7 @@ local BUNDLED_DEFAULTS = {
 ["nl_keyfinder_color_Dropdown"] = "HEX",
 ["nl_keyfinder_distance"] = true,
 ["nl_keyfinder_enabled"] = false,
+["nl_keyfinder_lootbox"] = true,
 ["nl_keyfinder_maxdist"] = 1000,
 ["nl_keyfinder_names"] = true,
 ["nl_keyfinder_panel"] = true,
@@ -22485,6 +24129,8 @@ local BUNDLED_DEFAULTS = {
 ["nl_keyrooms_color_Dropdown"] = "HEX",
 ["nl_keyrooms_distance"] = true,
 ["nl_keyrooms_enabled"] = false,
+["nl_keyrooms_force_dist"] = 90,
+["nl_keyrooms_force_open"] = false,
 ["nl_keyrooms_hide_opened"] = false,
 ["nl_keyrooms_maxdist"] = 900,
 ["nl_keyrooms_names"] = true,
@@ -22523,14 +24169,25 @@ local BUNDLED_DEFAULTS = {
 ["nl_oof_scope"] = "In silent fov",
 ["nl_oof_size"] = 9,
 ["nl_oof_thickness"] = 2,
+["nl_pred_auto"] = true,
 ["nl_pred_scale"] = 1,
 ["nl_pred_smooth"] = 0.1,
+["nl_rage_enabled"] = false,
+["nl_rage_key"] = { ["Key"] = "Enum.KeyCode.T", ["Mode"] = "Toggle" },
+["nl_rage_maxdist"] = 600,
+["nl_rage_part"] = "Head",
+["nl_rage_targets"] = "AI + Players",
+["nl_rage_vischeck"] = false,
+["nl_remove_visor"] = false,
 ["nl_silent_drop"] = false,
 ["nl_silent_enabled"] = false,
 ["nl_silent_fov"] = 35,
 ["nl_silent_fovcircle"] = false,
 ["nl_silent_fovcolor"] = { ["Color"] = "#ff6ec7", ["Alpha"] = 1 },
 ["nl_silent_fovcolor_Dropdown"] = "HEX",
+["nl_silent_fovshadow"] = false,
+["nl_silent_fovspin"] = 0,
+["nl_silent_fovstyle"] = "Circle",
 ["nl_silent_fovthickness"] = 2,
 ["nl_silent_hitchance"] = 100,
 ["nl_silent_maxdist"] = 600,
@@ -22554,6 +24211,7 @@ local BUNDLED_DEFAULTS = {
 ["nl_tracer_duration"] = 0.3,
 ["nl_tracer_enabled"] = false,
 ["nl_tracer_opacity"] = 0.85,
+["nl_tracer_randomisation"] = false,
 ["nl_tracer_range"] = 1200,
 ["nl_tracer_thickness"] = 0.08,
 ["nl_trig_delay"] = 0,
@@ -22576,10 +24234,15 @@ local BUNDLED_DEFAULTS = {
 ["nl_vm_x"] = 0,
 ["nl_vm_y"] = 0,
 ["nl_vm_z"] = 0,
+["nl_world_darkness"] = 0,
+["nl_world_hour"] = 12,
+["nl_world_lights_off"] = false,
 ["nl_world_lowgfx"] = false,
 ["nl_world_noflash"] = false,
+["nl_world_nofog"] = false,
 ["nl_world_nograss"] = false,
 ["nl_world_nonade"] = false,
+["nl_world_time"] = "Default",
 ["ThemeAccent"] = { ["Color"] = "#517cfd", ["Alpha"] = 0 },
 ["ThemeAccent_Dropdown"] = "HEX",
 ["ThemeBackground"] = { ["Color"] = "#0f1015", ["Alpha"] = 0 },
