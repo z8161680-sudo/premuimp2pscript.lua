@@ -10489,7 +10489,7 @@ local PREVIEW_BOX_W, PREVIEW_BOX_H = 130, 239
 local previewMainFrame = Window and Window.Items and Window.Items["MainFrame"]
 and Window.Items["MainFrame"].Instance
 local previewFallbackGui = nil
-local previewParent = previewMainFrame
+local previewParent = previewMainFrame and previewMainFrame.Parent or nil
 if not previewParent then
 previewFallbackGui = Instance.new("ScreenGui")
 previewFallbackGui.Name = "neverlarp_ESPPreview"
@@ -10515,6 +10515,48 @@ else
 pv.root.Position = UDim2.new(0.75, 0, 0.2, 0)
 end
 pv.root.Parent = previewParent
+local function updatePreviewPosition()
+if not (previewMainFrame and previewMainFrame.Parent == pv.root.Parent) then
+return
+end
+local mf = previewMainFrame
+local panelW, panelH = 264, 381
+local mx = (mf.Position and mf.Position.X.Offset) or 0
+local my = (mf.Position and mf.Position.Y.Offset) or 0
+local mw = (mf.Size and mf.Size.X.Offset) or 0
+local mh = (mf.Size and mf.Size.Y.Offset) or 0
+local scale = 1
+pcall(function()
+local us = pv.root.Parent and pv.root.Parent:FindFirstChild("UIScale")
+if us and tonumber(us.Scale) then
+scale = math.max(us.Scale, 0.01)
+end
+end)
+local cam = Workspace.CurrentCamera
+local vp = cam and cam.ViewportSize
+local scrW = vp and (vp.X / scale) or 1920
+local scrH = vp and (vp.Y / scale) or 1080
+local px = mx + mw + 10
+local py = my + 10
+if px + panelW > scrW - 4 then
+local leftX = mx - panelW - 10
+if leftX >= 4 then
+px = leftX
+else
+px = math.max(4, scrW - panelW - 4)
+end
+end
+if py + panelH > scrH - 4 then
+py = math.max(4, scrH - panelH - 4)
+end
+if px < 4 then
+px = 4
+end
+if py < 4 then
+py = 4
+end
+pv.root.Position = UDim2.fromOffset(math.floor(px), math.floor(py))
+end
 local pvPanelStroke = Instance.new("UIStroke")
 pvPanelStroke.Color = Color3.new(0, 0, 0)
 pvPanelStroke.Thickness = 1
@@ -10753,6 +10795,7 @@ end
 if not shouldShow then
 return
 end
+updatePreviewPosition()
 if (pv.dirty or not pv.model) and now - (pv.lastDirtyAt or 0) >= 0.3 then
 pv.dirty = false
 pv.lastDirtyAt = now
@@ -15246,6 +15289,18 @@ return "F"
 end, function()
 return Trigger.Enabled
 end)
+NL.RegisterHotkey("Ragebot", function()
+if not Rage.Enabled then
+return "OFF"
+end
+local v = RageKeybind and RageKeybind.Value
+if type(v) == "string" and v ~= "" then
+return v
+end
+return "T"
+end, function()
+return Rage.Enabled
+end)
 end
 NL.Combat = {
 Aim = Aim,
@@ -15491,6 +15546,170 @@ overlayGui.ResetOnSpawn = false
 overlayGui.DisplayOrder = 20
 overlayGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 overlayGui.Parent = getOverlayParent()
+local AmmoCounter = {
+Enabled = true,
+Size = 34,
+ShowWeapon = true,
+Color = Color3.fromRGB(255, 255, 255),
+LowColor = Color3.fromRGB(255, 82, 82),
+}
+local ammoRoot = Instance.new("Frame")
+ammoRoot.Name = "AmmoCounter"
+ammoRoot.BackgroundTransparency = 1
+ammoRoot.BorderSizePixel = 0
+ammoRoot.Active = true
+ammoRoot.Size = UDim2.fromOffset(200, 86)
+ammoRoot.Position = UDim2.new(1, -228, 1, -120)
+ammoRoot.ZIndex = 12
+ammoRoot.Visible = false
+ammoRoot.Parent = overlayGui
+local ammoSub = Instance.new("TextLabel")
+ammoSub.Name = "Weapon"
+ammoSub.BackgroundTransparency = 1
+ammoSub.AnchorPoint = Vector2.new(1, 0)
+ammoSub.Position = UDim2.new(1, 0, 0, 0)
+ammoSub.Size = UDim2.new(1, 0, 0, 18)
+ammoSub.Font = Enum.Font.Code
+ammoSub.TextSize = 14
+ammoSub.TextColor3 = AmmoCounter.Color
+ammoSub.TextXAlignment = Enum.TextXAlignment.Right
+ammoSub.TextStrokeTransparency = 0.35
+ammoSub.TextStrokeColor3 = Color3.new(0, 0, 0)
+ammoSub.Text = ""
+ammoSub.Parent = ammoRoot
+local ammoCount = Instance.new("TextLabel")
+ammoCount.Name = "Rounds"
+ammoCount.BackgroundTransparency = 1
+ammoCount.AnchorPoint = Vector2.new(1, 1)
+ammoCount.Position = UDim2.new(1, 0, 1, 0)
+ammoCount.Size = UDim2.new(1, 0, 0, 66)
+ammoCount.Font = Enum.Font.Code
+ammoCount.TextSize = AmmoCounter.Size
+ammoCount.TextColor3 = AmmoCounter.Color
+ammoCount.TextXAlignment = Enum.TextXAlignment.Right
+ammoCount.TextYAlignment = Enum.TextYAlignment.Bottom
+ammoCount.TextStrokeTransparency = 0.25
+ammoCount.TextStrokeColor3 = Color3.new(0, 0, 0)
+ammoCount.Text = "30"
+ammoCount.Parent = ammoRoot
+local ammoDefs = nil
+local ammoDefsTried = false
+local function getAmmoCapacity(magDef)
+if not ammoDefsTried then
+ammoDefsTried = true
+pcall(function()
+local rs = game:GetService("ReplicatedStorage")
+local og = rs:FindFirstChild("OgKit")
+local itemsMod = og and og:FindFirstChild("Items")
+if itemsMod then
+local items = require(itemsMod)
+ammoDefs = items and items.Defs or nil
+end
+end)
+end
+if ammoDefs and magDef then
+local d = ammoDefs[magDef]
+if type(d) == "table" then
+return tonumber(d.Capacity)
+end
+end
+return nil
+end
+local ammoLastUpdate = 0
+local ammoLastColor = nil
+local ammoLastVisible = nil
+local function updateAmmoCounter(now)
+if now - ammoLastUpdate < 0.08 then
+return
+end
+ammoLastUpdate = now
+local rounds, capacity, label = nil, nil, nil
+if AmmoCounter.Enabled then
+local inv = type(NL.FindLocalInventory) == "function" and NL.FindLocalInventory() or nil
+local ov = Workspace:FindFirstChild("OgView")
+local vg = ov and ov:FindFirstChild("ViewGun")
+local weaponDef = vg and vg:GetAttribute("Weapon")
+if type(inv) == "table" and type(inv.slots) == "table" and type(weaponDef) == "string" and weaponDef ~= "" then
+local want = string.lower(weaponDef)
+for _, slotName in ipairs({ "Primary", "Secondary" }) do
+local slot = inv.slots[slotName]
+if type(slot) == "table" and string.lower(tostring(slot.def or "")) == want then
+local mag = slot.mag
+if type(mag) == "table" then
+local magN = tonumber(mag.n) or 0
+rounds = magN + (slot.ch and 1 or 0)
+capacity = getAmmoCapacity(mag.def) or tonumber(mag.issue) or magN
+label = string.upper(tostring(weaponDef))
+end
+break
+end
+end
+end
+end
+local show = AmmoCounter.Enabled == true and rounds ~= nil
+if ammoLastVisible ~= show then
+ammoLastVisible = show
+ammoRoot.Visible = show
+end
+if not show then
+return
+end
+local size = math.clamp(tonumber(AmmoCounter.Size) or 34, 16, 64)
+if ammoCount.TextSize ~= size then
+ammoCount.TextSize = size
+end
+local countText = tostring(math.floor((tonumber(rounds) or 0) + 0.5))
+if ammoCount.Text ~= countText then
+ammoCount.Text = countText
+end
+local empty = (rounds or 0) <= 0
+local low = empty or ((capacity or 0) > 0 and rounds <= math.max(1, math.floor(capacity * 0.2)))
+local col = low and AmmoCounter.LowColor or AmmoCounter.Color
+if ammoLastColor ~= col then
+ammoLastColor = col
+ammoCount.TextColor3 = col
+ammoSub.TextColor3 = col:Lerp(Color3.new(1, 1, 1), 0.35)
+end
+local subText = ""
+if empty then
+subText = "RELOAD"
+elseif AmmoCounter.ShowWeapon then
+subText = label or ""
+if low then
+subText = subText .. "  LOW"
+end
+end
+if ammoSub.Text ~= subText then
+ammoSub.Text = subText
+end
+if ammoSub.Visible ~= (subText ~= "") then
+ammoSub.Visible = subText ~= ""
+end
+end
+local ammoDrag = nil
+local ammoConnBegan = ammoRoot.InputBegan:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+ammoDrag = {
+start = input.Position,
+base = ammoRoot.AbsolutePosition,
+}
+end
+end)
+local ammoConnChanged = UserInputService.InputChanged:Connect(function(input)
+if not ammoDrag then
+return
+end
+if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+local dx = input.Position.X - ammoDrag.start.X
+local dy = input.Position.Y - ammoDrag.start.Y
+ammoRoot.Position = UDim2.fromOffset(ammoDrag.base.X + dx, ammoDrag.base.Y + dy)
+end
+end)
+local ammoConnEnded = UserInputService.InputEnded:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+ammoDrag = nil
+end
+end)
 local NotifyCfg = {
 Hit = true,
 Kill = true,
@@ -17767,6 +17986,7 @@ local ExtractSection = OverlayPage:Section({ Name = "Extract ESP", Side = 2 })
 local BlurSection = OverlayPage:Section({ Name = "Screen Blur", Side = 1 })
 local NotifySection = OverlayPage:Section({ Name = "Hit / Kill Notifications", Side = 2 })
 local OverlayColorsSection = OverlayPage:Section({ Name = "Overlay Colors", Side = 2 })
+local AmmoSection = OverlayPage:Section({ Name = "Ammo Counter", Side = 1 })
 toggle(CrossSection, "crosshair", "nl_cross_enabled", Cross.Enabled, function(v)
 Cross.Enabled = v
 end)
@@ -18129,6 +18349,21 @@ VM.SpinAxis = v
 end, 110)
 VMSection:Label({ Name = "camera-space offset + distance, applied to ViewGun" })
 VMSection:Label({ Name = "viewmodel spin: roll / yaw / pitch rotation of the gun + arms" })
+toggle(AmmoSection, "ammo counter", "nl_ammo_enabled", AmmoCounter.Enabled, function(v)
+AmmoCounter.Enabled = v == true
+end, "shows remaining rounds in your current gun magazine on screen (drag to move)")
+slider(AmmoSection, "ammo text size", "nl_ammo_size", 16, 64, AmmoCounter.Size, 1, " px", function(v)
+AmmoCounter.Size = v
+end)
+toggle(AmmoSection, "ammo weapon name", "nl_ammo_weapon", AmmoCounter.ShowWeapon, function(v)
+AmmoCounter.ShowWeapon = v == true
+end)
+colorOption(OverlayColorsSection, "ammo counter color", "nl_ammo_color", AmmoCounter.Color, function(c)
+AmmoCounter.Color = c
+end)
+AmmoSection:Label({ Name = "shows rounds left before you need to reload" })
+AmmoSection:Label({ Name = "turns red / shows RELOAD when the magazine is nearly or fully empty" })
+AmmoSection:Label({ Name = "drag the on-screen counter to move it anywhere" })
 dropdown(SoundSection, "sound pack", "nl_snd_pack", SOUND_PACKS, WSounds.Pack, function(v)
 WSounds.Pack = v
 end, 130, 340)
@@ -18224,6 +18459,7 @@ pcall(updateScopeCross)
 pcall(updateNotifications, now, dt)
 pcall(updateExtract)
 pcall(updateViewmodel)
+pcall(updateAmmoCounter, now)
 end
 Library:Connect(RunService.RenderStepped, onRender)
 local function cleanupOverlay()
@@ -18264,6 +18500,15 @@ end
 pcall(function()
 notifyGui:Destroy()
 end)
+if ammoConnBegan then
+pcall(function() ammoConnBegan:Disconnect() end)
+end
+if ammoConnChanged then
+pcall(function() ammoConnChanged:Disconnect() end)
+end
+if ammoConnEnded then
+pcall(function() ammoConnEnded:Disconnect() end)
+end
 pcall(function()
 overlayGui:Destroy()
 end)
@@ -18293,6 +18538,7 @@ Chams = Chams,
 Viewmodel = VM,
 Visor = Visor,
 ScopeCross = ScopeCross,
+AmmoCounter = AmmoCounter,
 Sounds = WSounds,
 Oof = OOF,
 Extract = Extract,
@@ -24477,6 +24723,11 @@ local BUNDLED_DEFAULTS = {
 ["nl_cross_tracking"] = "Off",
 ["nl_scope_phantom"] = false,
 ["nl_scope_remove"] = true,
+["nl_ammo_enabled"] = true,
+["nl_ammo_size"] = 34,
+["nl_ammo_weapon"] = true,
+["nl_ammo_color"] = { ["Color"] = "#ffffff", ["Alpha"] = 1 },
+["nl_ammo_color_Dropdown"] = "HEX",
 ["nl_cam_aspect"] = "Off",
 ["nl_cam_fov"] = 105,
 ["nl_cam_fov_enabled"] = false,
