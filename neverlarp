@@ -12758,7 +12758,7 @@ end
 return cam.CFrame.Position, cam.CFrame.LookVector, Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 end
 local function scanSilentTarget(targets, fireOrigin, stats, viewOrigin, viewDir)
-local best, bestAngle = nil, math.rad(math.clamp(tonumber(Silent.FOV) or 30, 1, 85))
+local best, bestAngle = nil, math.rad(math.clamp(tonumber(Silent.FOV) or 30, 0.05, 85))
 local maxDist = math.min(tonumber(Silent.MaxDistance) or 600, tonumber(stats.maxRange) or math.huge)
 local life = tonumber(stats.life) or 2.6
 local now = os.clock()
@@ -13927,7 +13927,7 @@ calibrateAim(cam)
 local origin = cam.CFrame.Position
 local look = cam.CFrame.LookVector
 local stats = getWeaponStats()
-local fovLimit = math.rad(math.clamp(tonumber(Aim.FOV) or 30, 1, 85))
+local fovLimit = math.rad(math.clamp(tonumber(Aim.FOV) or 30, 0.05, 85))
 local bestTarget, bestAngle, bestPoint = nil, fovLimit, nil
 local stickyTarget, stickyAngle, stickyPoint = nil, nil, nil
 local aPredict, aDrop = predictionFlags(stats, Aim.Predict, Aim.Drop)
@@ -14372,13 +14372,13 @@ if not DrawingLib then
 return layers
 end
 local specs = {}
-local count = 8
+local count = 10
 for i = 1, count do
 local t = (i - 1) / (count - 1)
 specs[i] = {
-addR = 0.45 + t * 6.2,
-addT = 0.35 + t * 3.1,
-trans = math.clamp(0.55 + 0.40 * (t ^ 0.8), 0, 0.96),
+addR = 0.35 + t * 12.0,
+addT = 0.20 + t * 2.6,
+trans = math.clamp(0.46 + 0.51 * (t ^ 0.85), 0, 0.97),
 }
 end
 for i, spec in ipairs(specs) do
@@ -14454,7 +14454,8 @@ if layer.cx ~= center.X or layer.cy ~= center.Y then
 layer.cx, layer.cy = center.X, center.Y
 obj.Position = center
 end
-local rr = radius + layer.addR
+local spread = math.clamp(radius / 90, 0.25, 1)
+local rr = radius + layer.addR * spread
 if layer.rr ~= rr then
 layer.rr = rr
 obj.Radius = rr
@@ -14463,7 +14464,7 @@ if layer.col ~= color then
 layer.col = color
 obj.Color = color
 end
-local tt = thickness + layer.addT
+local tt = math.max(thickness + layer.addT * spread, 0.6)
 if layer.th ~= tt then
 layer.th = tt
 obj.Thickness = tt
@@ -14505,7 +14506,7 @@ fovGlowLayers = makeFovGlowLayers()
 silentGlowLayers = makeFovGlowLayers()
 end
 local function makeStarPools()
-local pools = { core = {}, glow1 = {}, glow2 = {}, glow3 = {}, vis = false }
+local pools = { core = {}, glow1 = {}, glow2 = {}, glow3 = {}, glow4 = {}, vis = false }
 local function fill(dest, count)
 for i = 1, count do
 local ok, line = pcall(function()
@@ -14526,6 +14527,7 @@ fill(pools.core, 6)
 fill(pools.glow1, 6)
 fill(pools.glow2, 6)
 fill(pools.glow3, 6)
+fill(pools.glow4, 6)
 return pools
 end
 local fovStarPools = nil
@@ -14553,6 +14555,7 @@ hideSet(pools.core)
 hideSet(pools.glow1)
 hideSet(pools.glow2)
 hideSet(pools.glow3)
+hideSet(pools.glow4)
 end
 return
 end
@@ -14573,9 +14576,10 @@ local edges = {
 { p1, p2 }, { p2, p3 }, { p3, p1 },
 { q1, q2 }, { q2, q3 }, { q3, q1 },
 }
-local g1T = thickness + 1.6
-local g2T = thickness + 3.6
-local g3T = thickness + 6.4
+local g1T = thickness + 1.2
+local g2T = thickness + 2.8
+local g3T = thickness + 5.2
+local g4T = thickness + 8.8
 for i = 1, 6 do
 local e = edges[i]
 local core = pools.core[i]
@@ -14590,11 +14594,12 @@ end
 local g1 = pools.glow1[i]
 local g2 = pools.glow2[i]
 local g3 = pools.glow3[i]
+local g4 = pools.glow4[i]
 if glowOn then
 if g1 then
 if not g1.Visible then g1.Visible = true end
 g1.From = e[1]; g1.To = e[2]
-g1.Color = color; g1.Thickness = g1T; g1.Transparency = 0.50
+g1.Color = color; g1.Thickness = g1T; g1.Transparency = 0.55
 end
 if g2 then
 if not g2.Visible then g2.Visible = true end
@@ -14604,12 +14609,18 @@ end
 if g3 then
 if not g3.Visible then g3.Visible = true end
 g3.From = e[1]; g3.To = e[2]
-g3.Color = color; g3.Thickness = g3T; g3.Transparency = 0.88
+g3.Color = color; g3.Thickness = g3T; g3.Transparency = 0.85
+end
+if g4 then
+if not g4.Visible then g4.Visible = true end
+g4.From = e[1]; g4.To = e[2]
+g4.Color = color; g4.Thickness = g4T; g4.Transparency = 0.93
 end
 else
 if g1 and g1.Visible then g1.Visible = false end
 if g2 and g2.Visible then g2.Visible = false end
 if g3 and g3.Visible then g3.Visible = false end
+if g4 and g4.Visible then g4.Visible = false end
 end
 end
 end
@@ -14820,7 +14831,7 @@ Callback = function(toggled)
 Aim.KeyHeld = toggled == true
 end,
 })
-slider(AimSection, "aim fov", "nl_aim_fov", 5, 85, Aim.FOV, 1, " deg", function(v)
+slider(AimSection, "aim fov", "nl_aim_fov", 0.1, 85, Aim.FOV, 0.1, " deg", function(v)
 Aim.FOV = v
 end)
 toggle(AimSection, "fov circle", "nl_aim_fovcircle", Aim.FOVCircle, function(v)
@@ -14881,7 +14892,7 @@ if not v then
 Pendings = {}
 end
 end)
-slider(SilentSection, "silent fov", "nl_silent_fov", 5, 85, Silent.FOV, 1, " deg", function(v)
+slider(SilentSection, "silent fov", "nl_silent_fov", 0.1, 85, Silent.FOV, 0.1, " deg", function(v)
 Silent.FOV = v
 end)
 dropdown(SilentSection, "silent target mode", "nl_silent_mode", { "Camera", "Mouse" }, Silent.TargetMode, function(v)
@@ -15081,7 +15092,7 @@ TriggerKeybind.Toggled = on
 end
 end,
 })
-slider(TriggerSection, "trigger fov", "nl_trig_fov", 0.2, 10, Trigger.FOV, 0.1, " deg", function(v)
+slider(TriggerSection, "trigger fov", "nl_trig_fov", 0.05, 10, Trigger.FOV, 0.05, " deg", function(v)
 Trigger.FOV = v
 end)
 slider(TriggerSection, "trigger delay", "nl_trig_delay", 0, 500, Trigger.Delay, 5, " ms", function(v)
@@ -18628,6 +18639,7 @@ local ForceOpen = {
 Enabled = false,
 MaxDistance = 90,
 }
+local ForceOpenKeybind = nil
 local KeycardView = {
 Enabled = true,
 Names = true,
@@ -20202,12 +20214,32 @@ if keyfinderGui then
 keyfinderGui.Enabled = Keyfinder.Panel == true and Keyfinder.Enabled == true
 end
 end, "draggable panel with carried keycards, uses and nearest locked room")
-toggle(KeySection, "force open keycard", "nl_keyrooms_force_open", ForceOpen.Enabled, function(v)
+local function setForceOpen(v)
 ForceOpen.Enabled = v == true
-if not v then
+if not ForceOpen.Enabled then
 table.clear(forcePromptCooldowns)
 end
+if ForceOpenKeybind then
+ForceOpenKeybind.Toggled = ForceOpen.Enabled
+end
+end
+toggle(KeySection, "force open keycard", "nl_keyrooms_force_open", ForceOpen.Enabled, function(v)
+setForceOpen(v)
 end, "auto-triggers card door / reader prompts without needing to press them yourself")
+ForceOpenKeybind = KeySection:Keybind({
+Name = "force open keycard keybind",
+Flag = "nl_keyrooms_force_key",
+Default = Enum.KeyCode.X,
+Mode = "Toggle",
+Callback = function(toggled)
+local on = toggled == true
+setForceOpen(on)
+local setter = Library.SetFlags["nl_keyrooms_force_open"]
+if setter then
+setter(on)
+end
+end,
+})
 slider(KeySection, "force open max distance", "nl_keyrooms_force_dist", 10, 2000, ForceOpen.MaxDistance, 5, " studs", function(v)
 ForceOpen.MaxDistance = v
 end)
@@ -20249,6 +20281,20 @@ local baseUnload = Library.Unload
 Library.Unload = function(self, ...)
 pcall(cleanupWorldESP)
 return baseUnload(self, ...)
+end
+if type(NL.RegisterHotkey) == "function" then
+NL.RegisterHotkey("Force Keycard", function()
+if not ForceOpen.Enabled then
+return "OFF"
+end
+local v = ForceOpenKeybind and ForceOpenKeybind.Value
+if type(v) == "string" and v ~= "" then
+return v
+end
+return "X"
+end, function()
+return ForceOpen.Enabled
+end)
 end
 NL.WorldESP = {
 Items = Items,
@@ -24802,6 +24848,7 @@ local BUNDLED_DEFAULTS = {
 ["nl_keyrooms_distance"] = true,
 ["nl_keyrooms_enabled"] = false,
 ["nl_keyrooms_force_dist"] = 90,
+["nl_keyrooms_force_key"] = { ["Key"] = "Enum.KeyCode.X", ["Mode"] = "Toggle" },
 ["nl_keyrooms_force_open"] = false,
 ["nl_keyrooms_hide_opened"] = false,
 ["nl_keyrooms_maxdist"] = 900,
