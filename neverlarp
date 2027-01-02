@@ -14719,7 +14719,7 @@ local base = math.clamp(tonumber(value) or 2, 0.25, 12) * (scale or FOV_THICKNES
 if shadow == true then
 base = base * FOV_SHADOW_MULT
 end
-return math.clamp(base, 0.1, 24)
+return math.clamp(base, 1.0, 24)
 end
 local function updateSilentFovCircle()
 if not silentCircle then
@@ -14737,7 +14737,7 @@ local now = os.clock()
 local vp = cam.ViewportSize
 local _, _, center = getSilentView(cam)
 local radius = (vp.Y * 0.5) * math.tan(math.rad(Silent.FOV)) / math.max(math.tan(math.rad(cam.FieldOfView) * 0.5), 1e-4)
-radius = math.clamp(radius, 1, 4000)
+radius = math.clamp(radius, 1, math.min(vp.X, vp.Y) * 0.48)
 local thickness = fovRingThickness(Silent.FOVThickness or 2, Silent.FOVShadow == true, SILENT_FOV_THICKNESS_SCALE)
 local isStar = Silent.FOVStyle == "Star of David"
 if isStar then
@@ -14768,7 +14768,7 @@ local now = os.clock()
 local vp = cam.ViewportSize
 local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
 local radius = (vp.Y * 0.5) * math.tan(math.rad(Aim.FOV)) / math.max(math.tan(math.rad(cam.FieldOfView) * 0.5), 1e-4)
-radius = math.clamp(radius, 1, 4000)
+radius = math.clamp(radius, 1, math.min(vp.X, vp.Y) * 0.48)
 local thickness = fovRingThickness(Aim.FOVThickness or 2, Aim.FOVShadow == true)
 local isStar = Aim.FOVStyle == "Star of David"
 if isStar then
