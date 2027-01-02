@@ -12039,6 +12039,11 @@ downUntil = 0,
 nextAt = 0,
 nextCheck = 0,
 hasTarget = false,
+pick = nil,
+lockChar = nil,
+lockUntil = 0,
+holdDur = 0.04,
+releaseGap = 0.03,
 }
 local TrigCtl = { downUntil = 0, down = false, acquireAt = nil }
 local rawMousePress = sharedEnv.mouse1press or (type(mouse1press) == "function" and mouse1press or nil)
@@ -12150,6 +12155,34 @@ OgPellets = m
 end
 end
 local HIT_LEAD = (OgConfig and OgConfig.Hits and tonumber(OgConfig.Hits.Lead)) or 0.05
+local function cameraPitchRange()
+local camCfg = OgConfig and OgConfig.Camera
+local pmin = camCfg and tonumber(camCfg.PitchMin) or math.rad(-80)
+local pmax = camCfg and tonumber(camCfg.PitchMax) or math.rad(80)
+local char = LocalPlayer.Character
+local posture = char and tonumber(char:GetAttribute("OgPosture")) or 0
+if camCfg and posture >= 2 then
+pmin = tonumber(camCfg.ProneMin) or pmin
+pmax = tonumber(camCfg.ProneMax) or pmax
+end
+if pmax < pmin then
+pmin, pmax = pmax, pmin
+end
+return pmin, pmax
+end
+local function shotPitchPlausible(dir)
+if typeof(dir) ~= "Vector3" then
+return false
+end
+local mag = dir.Magnitude
+if mag < 1e-4 then
+return false
+end
+local unit = dir / mag
+local pitch = math.asin(math.clamp(unit.Y, -1, 1))
+local pmin, pmax = cameraPitchRange()
+return pitch >= pmin - 0.03 and pitch <= pmax + 0.03
+end
 local WeaponStats = { id = nil, speed = 1200, drop = 0, pellets = 1, rpm = 600, life = 2.6, maxRange = 3120, at = 0 }
 local function getWeaponStats(force)
 local now = os.clock()
@@ -12698,10 +12731,10 @@ fireOrigin, basePos, vel, stats.speed, stats.drop, pPredict, pDrop
 local toView = aimPoint - viewOrigin
 local distView = toView.Magnitude
 local distFire = (aimPoint - fireOrigin).Magnitude
-if distView > 1 and distFire <= maxDist and flight <= life + 0.05 then
+if distView > 1 and distFire <= maxDist and flight <= life + 0.01 then
 local dotView = viewDir:Dot(toView / distView)
 local angle = math.acos(math.clamp(dotView, -1, 1))
-if dotView > 0.05 and angle <= bestAngle then
+if dotView > 0.05 and angle <= bestAngle and shotPitchPlausible(aimPoint - fireOrigin) then
 local clear = ((not Silent.VisCheck) or hasLineOfSight(fireOrigin, t, basePos))
 and isShotClear(fireOrigin, impactPoint, t.char)
 and isShotClear(fireOrigin, aimPoint, t.char)
@@ -12721,13 +12754,14 @@ end
 end
 return best
 end
-local function scanRageTarget(targets, fireOrigin, stats)
+local function scanRageTarget(targets, fireOrigin, stats, preferChar)
 local maxDist = math.min(tonumber(Rage.MaxDistance) or 600, tonumber(stats.maxRange) or math.huge)
 local life = tonumber(stats.life) or 2.6
 local now = os.clock()
 local cam = Workspace.CurrentCamera
 local viewDir = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
 local best, bestDist = nil, math.huge
+local lockedPick, lockedDist = nil, math.huge
 local pPredict, pDrop = predictionFlags(stats, Silent.Predict, Silent.Drop)
 for _, t in ipairs(targets) do
 local part = pickPartForTarget(t, Rage.Part or "Head", fireOrigin, viewDir)
@@ -12738,27 +12772,42 @@ local impactPoint, aimPoint, flight = solveSilentShot(
 fireOrigin, basePos, vel, stats.speed, stats.drop, pPredict, pDrop
 )
 local distFire = (aimPoint - fireOrigin).Magnitude
-if distFire > 1 and distFire <= maxDist and flight <= life + 0.05 then
+if distFire > 1 and distFire <= maxDist and flight <= life + 0.01
+and shotPitchPlausible(aimPoint - fireOrigin) then
 local clear = ((not Rage.VisCheck) or hasLineOfSight(fireOrigin, t, basePos))
 and isShotClear(fireOrigin, impactPoint, t.char)
 and isShotClear(fireOrigin, aimPoint, t.char)
-if clear and distFire < bestDist then
-bestDist = distFire
-best = {
+if clear then
+local cand = {
 char = t.char, part = part, point = aimPoint,
 impactPoint = impactPoint, flight = flight,
 dist = distFire, manip = false,
 }
+if preferChar and t.char == preferChar and distFire < lockedDist then
+lockedPick, lockedDist = cand, distFire
+end
+if distFire < bestDist then
+bestDist = distFire
+best = cand
 end
 end
 end
+end
+end
+if lockedPick then
+return lockedPick
 end
 return best
 end
 local function chooseSilentTarget(fireOrigin, stats)
 if Rage.Enabled then
+local now = os.clock()
+local prefer = nil
+if RageCtl.lockChar and (RageCtl.lockUntil or 0) > now then
+prefer = RageCtl.lockChar
+end
 local rageTargets = collectTargets(Rage.Targets or "AI + Players")
-local ragePick = scanRageTarget(rageTargets, fireOrigin, stats)
+local ragePick = scanRageTarget(rageTargets, fireOrigin, stats, prefer)
 if ragePick then
 return ragePick
 end
@@ -13530,7 +13579,7 @@ local aaShotYaw = nil
 local aaShotPitch = nil
 local aaShotUntil = 0
 local lastStateBits, lastStateLean, lastStateCrouch = nil, 0, 0
-local function alignShotFacing(dir, now)
+local function alignShotFacing(dir, now, skipState)
 if typeof(dir) ~= "Vector3" then
 return
 end
@@ -13540,11 +13589,13 @@ return
 end
 flat = flat.Unit
 local unit = dir.Unit
+local pmin, pmax = cameraPitchRange()
 aaShotYaw = math.atan2(-flat.X, -flat.Z)
-aaShotPitch = math.asin(math.clamp(unit.Y, -1, 1))
+aaShotPitch = math.clamp(math.asin(math.clamp(unit.Y, -1, 1)), pmin, pmax)
 aaShotUntil = now + 0.22
 local stateRemote = NL.StateRemote
-if stateRemote and lastStateBits ~= nil and aaShotPitch ~= nil then
+if skipState then
+elseif stateRemote and lastStateBits ~= nil and aaShotPitch ~= nil then
 local stateFn = stateRemote.FireServer
 if stateFn then
 pcall(stateFn, stateRemote, lastStateBits, aaShotPitch, lastStateLean, lastStateCrouch)
@@ -14162,11 +14213,14 @@ releaseMouse()
 RageCtl.nextAt = 0
 RageCtl.nextCheck = 0
 RageCtl.hasTarget = false
+RageCtl.pick = nil
+RageCtl.lockChar = nil
+RageCtl.lockUntil = 0
 return
 end
 if RageCtl.down and now >= RageCtl.downUntil then
 releaseMouse()
-RageCtl.nextAt = now + 0.005
+RageCtl.nextAt = now + (RageCtl.releaseGap or 0.025)
 end
 if not triggerAllowed() then
 releaseMouse()
@@ -14181,24 +14235,85 @@ releaseMouse()
 RageCtl.hasTarget = false
 return
 end
+if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
+releaseMouse()
+RageCtl.hasTarget = false
+RageCtl.nextAt = 0
+return
+end
+if not RageCtl.est or now - (RageCtl.estAt or 0) >= 1 then
+RageCtl.estAt = now
+local misc = NL and NL.Misc
+if misc and type(misc.GetEngineState) == "function" then
+local okE, st = pcall(misc.GetEngineState)
+if okE and type(st) == "table" then
+RageCtl.est = st
+end
+end
+end
+local est = RageCtl.est
+local u64 = est and est.u64
+if u64 then
+if u64.menuOpen or u64.sceneOn or (type(u64.blade) == "table" and u64.blade.on) then
+releaseMouse()
+RageCtl.hasTarget = false
+RageCtl.nextAt = 0
+return
+end
+end
+if NL.StateRemote and lastStateBits == nil then
+releaseMouse()
+RageCtl.hasTarget = false
+return
+end
 if now >= (RageCtl.nextCheck or 0) then
 RageCtl.nextCheck = now + 0.04
 local stats = getWeaponStats()
-RageCtl.hasTarget = chooseSilentTarget(head.Position, stats) ~= nil
+local prefer = nil
+if RageCtl.lockChar and (RageCtl.lockUntil or 0) > now then
+prefer = RageCtl.lockChar
+end
+local targets = collectTargets(Rage.Targets or "AI + Players")
+local pick = scanRageTarget(targets, head.Position, stats, prefer)
+RageCtl.pick = pick
+RageCtl.hasTarget = pick ~= nil
+if pick then
+RageCtl.lockChar = pick.char
+RageCtl.lockUntil = now + 0.6
+elseif now > (RageCtl.lockUntil or 0) then
+RageCtl.lockChar = nil
+end
 end
 if not RageCtl.hasTarget then
 releaseMouse()
 RageCtl.nextAt = 0
 return
 end
+if RageCtl.pick and RageCtl.pick.point then
+local preDir = RageCtl.pick.point - head.Position
+if preDir.Magnitude > 0.5 then
+alignShotFacing(preDir.Unit, now, true)
+end
+end
 if not RageCtl.down and now >= (RageCtl.nextAt or 0) then
 if rawMousePress then
+local pick = RageCtl.pick
+if pick and pick.point then
+local preDir = pick.point - head.Position
+if preDir.Magnitude > 0.5 then
+alignShotFacing(preDir.Unit, now)
+end
+end
 pcall(rawMousePress)
 RageCtl.down = true
 local stats = getWeaponStats()
 local rpm = math.clamp(tonumber(stats.rpm) or 600, 60, 2400)
 local interval = 60 / rpm
-RageCtl.downUntil = now + math.clamp(math.max(0.04, interval - 0.008), 0.01, 0.5)
+local holdDur = math.clamp(interval - 0.02, 0.015, 0.2)
+local releaseGap = math.max(interval - holdDur, 0.015)
+RageCtl.holdDur = holdDur
+RageCtl.releaseGap = releaseGap
+RageCtl.downUntil = now + holdDur
 Stats.rageShots = (Stats.rageShots or 0) + 1
 end
 end
@@ -14218,9 +14333,9 @@ local count = 8
 for i = 1, count do
 local t = (i - 1) / (count - 1)
 specs[i] = {
-addR = 0.25 + t * 3.5,
-addT = 0.25 + t * 3.0,
-trans = math.clamp(0.42 * (1 - t) ^ 1.4 + 0.03, 0, 0.9),
+addR = 0.45 + t * 6.2,
+addT = 0.35 + t * 3.1,
+trans = math.clamp(0.55 + 0.40 * (t ^ 0.8), 0, 0.96),
 }
 end
 for i, spec in ipairs(specs) do
@@ -14347,7 +14462,7 @@ fovGlowLayers = makeFovGlowLayers()
 silentGlowLayers = makeFovGlowLayers()
 end
 local function makeStarPools()
-local pools = { core = {}, glow1 = {}, glow2 = {}, vis = false }
+local pools = { core = {}, glow1 = {}, glow2 = {}, glow3 = {}, vis = false }
 local function fill(dest, count)
 for i = 1, count do
 local ok, line = pcall(function()
@@ -14367,6 +14482,7 @@ end
 fill(pools.core, 6)
 fill(pools.glow1, 6)
 fill(pools.glow2, 6)
+fill(pools.glow3, 6)
 return pools
 end
 local fovStarPools = nil
@@ -14393,6 +14509,7 @@ pools.vis = false
 hideSet(pools.core)
 hideSet(pools.glow1)
 hideSet(pools.glow2)
+hideSet(pools.glow3)
 end
 return
 end
@@ -14413,8 +14530,9 @@ local edges = {
 { p1, p2 }, { p2, p3 }, { p3, p1 },
 { q1, q2 }, { q2, q3 }, { q3, q1 },
 }
-local g1T = thickness + 2.0
-local g2T = thickness + 4.0
+local g1T = thickness + 1.6
+local g2T = thickness + 3.6
+local g3T = thickness + 6.4
 for i = 1, 6 do
 local e = edges[i]
 local core = pools.core[i]
@@ -14428,20 +14546,27 @@ core.Transparency = 0
 end
 local g1 = pools.glow1[i]
 local g2 = pools.glow2[i]
+local g3 = pools.glow3[i]
 if glowOn then
 if g1 then
 if not g1.Visible then g1.Visible = true end
 g1.From = e[1]; g1.To = e[2]
-g1.Color = color; g1.Thickness = g1T; g1.Transparency = 0.68
+g1.Color = color; g1.Thickness = g1T; g1.Transparency = 0.50
 end
 if g2 then
 if not g2.Visible then g2.Visible = true end
 g2.From = e[1]; g2.To = e[2]
-g2.Color = color; g2.Thickness = g2T; g2.Transparency = 0.86
+g2.Color = color; g2.Thickness = g2T; g2.Transparency = 0.72
+end
+if g3 then
+if not g3.Visible then g3.Visible = true end
+g3.From = e[1]; g3.To = e[2]
+g3.Color = color; g3.Thickness = g3T; g3.Transparency = 0.88
 end
 else
 if g1 and g1.Visible then g1.Visible = false end
 if g2 and g2.Visible then g2.Visible = false end
+if g3 and g3.Visible then g3.Visible = false end
 end
 end
 end
@@ -14509,16 +14634,16 @@ if glowOn then
 if g1 then
 if not g1.Visible then g1.Visible = true end
 g1.Position = p
-g1.Radius = rCore + 2.2
+g1.Radius = rCore + 2.8
 g1.Color = color
-g1.Transparency = 0.55
+g1.Transparency = 0.45
 end
 if g2 then
 if not g2.Visible then g2.Visible = true end
 g2.Position = p
-g2.Radius = rCore + 4.6
+g2.Radius = rCore + 5.8
 g2.Color = color
-g2.Transparency = 0.8
+g2.Transparency = 0.74
 end
 else
 if g1 and g1.Visible then g1.Visible = false end
@@ -15140,11 +15265,15 @@ Cleanup = cleanupCombat,
 GetWeaponStats = getWeaponStats,
 SolvePrediction = solvePrediction,
 SolveSilentShot = solveSilentShot,
+AlignShotFacing = alignShotFacing,
+CameraPitchRange = cameraPitchRange,
+ShotPitchPlausible = shotPitchPlausible,
 HookInstalled = HookState.installed == true,
 Fov = {
 Aim = fovCircle, Silent = silentCircle,
 AimStar = fovStarPools, SilentStar = silentStarPools,
 AimOrbit = fovOrbitPools, SilentOrbit = silentOrbitPools,
+AimGlow = fovGlowLayers, SilentGlow = silentGlowLayers,
 },
 RecordHit = recordHitNotification,
 GetInfoTarget = function()
@@ -15264,6 +15393,7 @@ end
 end
 local ScopeCross = {
 Enabled = true,
+Phantom = false,
 Color = Color3.fromRGB(185, 225, 255),
 Opacity = 0.85,
 Gap = 6,
@@ -15338,6 +15468,9 @@ X = 0,
 Y = 0,
 Z = 0,
 Scale = 1,
+Spin = false,
+SpinSpeed = 180,
+SpinAxis = "Roll",
 }
 local Visor = {
 Enabled = false,
@@ -15952,7 +16085,8 @@ return 0
 end
 local function updateScopeCross()
 local amount = getAimAmount()
-local show = ScopeCross.Enabled == true and amount > 0.3
+local phantom = ScopeCross.Phantom == true
+local show = (ScopeCross.Enabled == true or phantom) and amount > 0.3
 if not show then
 for i = 1, 4 do
 setSeg(scopeGlow[i], Vector2.zero, Vector2.zero, 1, Color3.new(1, 1, 1), 1, false)
@@ -15980,14 +16114,24 @@ local color = ScopeCross.Color or Color3.fromRGB(185, 225, 255)
 local glowColor = color:Lerp(Color3.new(1, 1, 1), 0.65)
 local glowTrans = math.clamp(1 - opacity * 0.35, 0, 1)
 local mainTrans = math.clamp(1 - opacity * 0.92, 0, 1)
-local v1a, v1b = Vector2.new(cx, cy - gap - vlen), Vector2.new(cx, cy - gap)
-local v2a, v2b = Vector2.new(cx, cy + gap), Vector2.new(cx, cy + gap + vlen)
+local v1a, v1b, v2a, v2b, h1a, h1b, h2a, h2b
+if phantom then
+local pgap = math.max(gap, 1)
+local edge = 2
+v1a, v1b = Vector2.new(cx, -edge), Vector2.new(cx, cy - pgap)
+v2a, v2b = Vector2.new(cx, cy + pgap), Vector2.new(cx, vp.Y + edge)
+h1a, h1b = Vector2.new(-edge, cy), Vector2.new(cx - pgap, cy)
+h2a, h2b = Vector2.new(cx + pgap, cy), Vector2.new(vp.X + edge, cy)
+else
+v1a, v1b = Vector2.new(cx, cy - gap - vlen), Vector2.new(cx, cy - gap)
+v2a, v2b = Vector2.new(cx, cy + gap), Vector2.new(cx, cy + gap + vlen)
+h1a, h1b = Vector2.new(cx - gap - hlen, cy), Vector2.new(cx - gap, cy)
+h2a, h2b = Vector2.new(cx + gap, cy), Vector2.new(cx + gap + hlen, cy)
+end
 setSeg(scopeGlow[1], v1a, v1b, T + 3, glowColor, glowTrans, true)
 setSeg(scopeGlow[2], v2a, v2b, T + 3, glowColor, glowTrans, true)
 setSeg(scopeMain[1], v1a, v1b, T, color, mainTrans, true)
 setSeg(scopeMain[2], v2a, v2b, T, color, mainTrans, true)
-local h1a, h1b = Vector2.new(cx - gap - hlen, cy), Vector2.new(cx - gap, cy)
-local h2a, h2b = Vector2.new(cx + gap, cy), Vector2.new(cx + gap + hlen, cy)
 setSeg(scopeGlow[3], h1a, h1b, T + 3, glowColor, glowTrans, true)
 setSeg(scopeGlow[4], h2a, h2b, T + 3, glowColor, glowTrans, true)
 setSeg(scopeMain[3], h1a, h1b, T, color, mainTrans, true)
@@ -17454,11 +17598,12 @@ pcall(function()
 gui.Enabled = false
 end)
 end
-local snd = gui:FindFirstChild("Catch")
-if snd and snd:IsA("Sound") and snd.Playing then
+for _, child in ipairs(gui:GetChildren()) do
+if child:IsA("Sound") and child.Playing then
 pcall(function()
-snd:Stop()
+child:Stop()
 end)
+end
 end
 elseif visorGuiSaved[gui] ~= nil then
 if visorGuiSaved[gui] == true then
@@ -17532,7 +17677,8 @@ end
 pcall(updateRemoveVisor)
 end)
 local function updateViewmodel()
-if not VM.Enabled then
+local spinOn = VM.Spin == true and math.abs(tonumber(VM.SpinSpeed) or 0) > 0.01
+if not VM.Enabled and not spinOn then
 return
 end
 if isAiming() then
@@ -17559,10 +17705,22 @@ refreshVmArmCache(ov, vg)
 end
 local dist = math.clamp(tonumber(VM.Scale) or 1, 0.4, 2.0)
 local offset = CFrame.new(tonumber(VM.X) or 0, tonumber(VM.Y) or 0, tonumber(VM.Z) or 0)
+local spinCF = CFrame.identity
+if spinOn then
+local ang = math.fmod((tonumber(VM.SpinSpeed) or 180) * now, 360)
+local rad = math.rad(ang)
+if VM.SpinAxis == "Yaw" then
+spinCF = CFrame.Angles(0, rad, 0)
+elseif VM.SpinAxis == "Pitch" then
+spinCF = CFrame.Angles(rad, 0, 0)
+else
+spinCF = CFrame.Angles(0, 0, rad)
+end
+end
 local oldPivot = vg:GetPivot()
 local camCF = cam.CFrame
 local rel = camCF:ToObjectSpace(oldPivot)
-local target = camCF * offset * CFrame.new(rel.Position * dist) * (rel - rel.Position)
+local target = camCF * offset * CFrame.new(rel.Position * dist) * (rel - rel.Position) * spinCF
 local delta = target * oldPivot:Inverse()
 pcall(vg.PivotTo, vg, target)
 for i = 1, #vmArmParts do
@@ -17659,6 +17817,17 @@ toggle(CrossSection, "remove visor", "nl_remove_visor", Visor.Enabled, function(
 Visor.Enabled = v == true
 pcall(updateRemoveVisor)
 end, "removes Altyn helmet visor/glass and visor screen effects")
+toggle(CrossSection, "phantom scope", "nl_scope_phantom", ScopeCross.Phantom, function(v)
+ScopeCross.Phantom = v == true
+local misc = NL.Misc
+if misc and misc.ThirdPerson then
+local removeOn = false
+if Library and Library.Flags then
+removeOn = Library.Flags["nl_scope_remove"] == true
+end
+misc.ThirdPerson.NoScope = (v == true) or removeOn
+end
+end, "replaces scoped guns with a big Scout/AWP-style crosshair and no black surround")
 toggle(CrossSection, "scope reticle", "nl_scope_cross", ScopeCross.Enabled, function(v)
 ScopeCross.Enabled = v
 end, "light -I- scope reticle with center gap shown while scoping / ADS")
@@ -17682,6 +17851,7 @@ ScopeCross.Color = c
 end)
 CrossSection:Label({ Name = "tracking: crosshair follows aim / silent target or cursor" })
 CrossSection:Label({ Name = "scope reticle appears automatically while scoped / ADS" })
+CrossSection:Label({ Name = "phantom scope: full-screen Scout/AWP reticle without the black scope mask" })
 toggle(SlineSection, "snapline", "nl_sline_enabled", Sline.Enabled, function(v)
 Sline.Enabled = v
 end)
@@ -17948,7 +18118,17 @@ end)
 slider(VMSection, "distance", "nl_vm_scale", 0.5, 1.8, VM.Scale, 0.05, "x", function(v)
 VM.Scale = v
 end)
+toggle(VMSection, "viewmodel spin", "nl_vm_spin", VM.Spin, function(v)
+VM.Spin = v == true
+end, "continuously spins your first-person gun and arms")
+slider(VMSection, "spin speed", "nl_vm_spinspeed", -720, 720, VM.SpinSpeed, 15, " deg/s", function(v)
+VM.SpinSpeed = v
+end)
+dropdown(VMSection, "spin axis", "nl_vm_spinaxis", { "Roll", "Yaw", "Pitch" }, VM.SpinAxis, function(v)
+VM.SpinAxis = v
+end, 110)
 VMSection:Label({ Name = "camera-space offset + distance, applied to ViewGun" })
+VMSection:Label({ Name = "viewmodel spin: roll / yaw / pitch rotation of the gun + arms" })
 dropdown(SoundSection, "sound pack", "nl_snd_pack", SOUND_PACKS, WSounds.Pack, function(v)
 WSounds.Pack = v
 end, 130, 340)
@@ -18112,6 +18292,7 @@ Snapline = Sline,
 Chams = Chams,
 Viewmodel = VM,
 Visor = Visor,
+ScopeCross = ScopeCross,
 Sounds = WSounds,
 Oof = OOF,
 Extract = Extract,
@@ -19879,6 +20060,7 @@ Bhop = false,
 BhopSpeed = 28,
 OmniSprint = false,
 NoFall = false,
+MobileShoot = false,
 }
 local ThirdPerson = {
 Enabled = false,
@@ -20124,6 +20306,22 @@ return
 end
 local moveDir = hum.MoveDirection
 moveDir = Vector3.new(moveDir.X, 0, moveDir.Z)
+if moveDir.Magnitude <= 0.1 then
+local cam = Workspace.CurrentCamera
+if cam then
+local kw = HeldKeys[KEY_W] or UserInputService:IsKeyDown(KEY_W)
+local ks = HeldKeys[KEY_S] or UserInputService:IsKeyDown(KEY_S)
+local ka = HeldKeys[KEY_A] or UserInputService:IsKeyDown(KEY_A)
+local kd = HeldKeys[KEY_D] or UserInputService:IsKeyDown(KEY_D)
+local fwd = (kw and 1 or 0) - (ks and 1 or 0)
+local right = (kd and 1 or 0) - (ka and 1 or 0)
+if fwd ~= 0 or right ~= 0 then
+local cf = cam.CFrame
+local mv = cf.LookVector * fwd + cf.RightVector * right
+moveDir = Vector3.new(mv.X, 0, mv.Z)
+end
+end
+end
 local now = os.clock()
 if moveDir.Magnitude <= 0.1 or hum.PlatformStand then
 NoclipState.blockedFrames = 0
@@ -20144,16 +20342,15 @@ math.max(tonumber(hum.WalkSpeed) or 0, horizVel, tonumber(Move.BhopSpeed) or 0, 
 12, 30
 )
 local expected = speed * stepDt
-if actual < expected * 0.15 then
+if actual < expected * 0.55 then
 NoclipState.blockedFrames += 1
-else
-NoclipState.blockedFrames = 0
-end
-if NoclipState.blockedFrames >= 2 then
 local dir = moveDir.Unit
-local push = math.min(expected, 30 * stepDt)
+local push = math.max(expected - actual, expected * 0.9)
+push = math.min(push, 34 * stepDt)
 root.CFrame = root.CFrame + dir * push
 root.AssemblyLinearVelocity = Vector3.new(dir.X * speed, vel.Y, dir.Z * speed)
+else
+NoclipState.blockedFrames = 0
 end
 end
 NoclipState.lastPos = root.Position
@@ -20395,6 +20592,23 @@ rec.tbl[rec.key] = rec.orig
 end)
 end
 SavedPatches[tag] = nil
+end
+end
+local function applyMobileShooting()
+if Move.MobileShoot and OgConfig then
+local mv = OgConfig.Move
+local ss = OgConfig.View and OgConfig.View.SprintSwing
+if type(mv) == "table" then
+local walk = tonumber(mv.Walk) or 16
+local sprint = tonumber(mv.Sprint) or walk
+patchLeaf("mobileshoot:walk", mv, "Walk", math.max(walk, sprint))
+patchLeaf("mobileshoot:delay", mv, "SprintFireDelay", 0)
+end
+if type(ss) == "table" then
+patchLeaf("mobileshoot:fireat", ss, "FireAt", 10)
+end
+else
+restorePrefix("mobileshoot:")
 end
 end
 local function zeroLeaves(prefix, tbl, path)
@@ -20747,6 +20961,176 @@ end
 end
 return nil
 end
+local CameraCfg = {
+FovEnabled = false,
+Fov = 105,
+Aspect = "Off",
+CustomRatio = 16 / 9,
+}
+local CameraState = {
+savedFov = nil,
+fovApplied = false,
+savedStretch = nil,
+aspectActive = false,
+baseCF = nil,
+outCF = nil,
+baseFOV = nil,
+outFOV = nil,
+}
+local ASPECT_PRESETS = {
+["16:10"] = 16 / 10,
+["16:9"] = 16 / 9,
+["4:3"] = 4 / 3,
+["5:4"] = 5 / 4,
+["3:2"] = 3 / 2,
+["1:1"] = 1,
+["21:9"] = 21 / 9,
+["32:9"] = 32 / 9,
+}
+local function aspectRatioTarget()
+local mode = CameraCfg.Aspect or "Off"
+if mode == "Off" then
+return nil
+end
+if mode == "Custom" then
+return math.clamp(tonumber(CameraCfg.CustomRatio) or (16 / 9), 0.5, 4)
+end
+return ASPECT_PRESETS[mode]
+end
+local function restoreAspectTransform()
+local cam = Workspace.CurrentCamera
+if cam then
+if CameraState.baseCF and CameraState.outCF and cam.CFrame == CameraState.outCF then
+pcall(function()
+cam.CFrame = CameraState.baseCF
+end)
+end
+if CameraState.baseFOV and CameraState.outFOV and cam.FieldOfView == CameraState.outFOV then
+pcall(function()
+cam.FieldOfView = CameraState.baseFOV
+end)
+end
+end
+CameraState.baseCF, CameraState.outCF = nil, nil
+CameraState.baseFOV, CameraState.outFOV = nil, nil
+end
+local function restoreCameraTweaks()
+local st = EngineState or nil
+if CameraState.fovApplied and st and st.u70 and CameraState.savedFov then
+pcall(function()
+st.u70.fov = CameraState.savedFov
+end)
+end
+CameraState.fovApplied = false
+CameraState.savedFov = nil
+if CameraState.aspectActive and st and st.u70 and CameraState.savedStretch ~= nil then
+pcall(function()
+st.u70.stretch = CameraState.savedStretch
+end)
+end
+CameraState.aspectActive = false
+CameraState.savedStretch = nil
+restoreAspectTransform()
+end
+local function updateCameraTweaks()
+local needState = CameraCfg.FovEnabled or aspectRatioTarget() ~= nil
+or CameraState.fovApplied or CameraState.aspectActive
+local st = nil
+if needState then
+st = EngineState or findEngineState()
+end
+if CameraCfg.FovEnabled and st and st.u70 then
+if not CameraState.fovApplied then
+CameraState.fovApplied = true
+CameraState.savedFov = tonumber(st.u70.fov) or 70
+end
+local want = math.clamp(tonumber(CameraCfg.Fov) or 105, 30, 170)
+if st.u70.fov ~= want then
+st.u70.fov = want
+end
+elseif CameraState.fovApplied then
+if st and st.u70 and CameraState.savedFov then
+pcall(function()
+st.u70.fov = CameraState.savedFov
+end)
+end
+CameraState.fovApplied = false
+CameraState.savedFov = nil
+end
+local aspectOn = aspectRatioTarget() ~= nil
+if aspectOn and st and st.u70 then
+if not CameraState.aspectActive then
+CameraState.aspectActive = true
+CameraState.savedStretch = st.u70.stretch
+end
+if st.u70.stretch ~= 1 then
+st.u70.stretch = 1
+end
+elseif CameraState.aspectActive and not aspectOn then
+if st and st.u70 and CameraState.savedStretch ~= nil then
+pcall(function()
+st.u70.stretch = CameraState.savedStretch
+end)
+end
+CameraState.aspectActive = false
+CameraState.savedStretch = nil
+restoreAspectTransform()
+end
+end
+local function applyAspectCamera()
+local cam = Workspace.CurrentCamera
+if not cam then
+return
+end
+if CameraState.outCF and cam.CFrame == CameraState.outCF then
+pcall(function()
+cam.CFrame = CameraState.baseCF
+end)
+end
+if CameraState.outFOV and cam.FieldOfView == CameraState.outFOV then
+pcall(function()
+cam.FieldOfView = CameraState.baseFOV
+end)
+end
+CameraState.baseCF, CameraState.outCF = nil, nil
+CameraState.baseFOV, CameraState.outFOV = nil, nil
+local ratio = aspectRatioTarget()
+if not ratio then
+return
+end
+local vp = cam.ViewportSize
+if not (vp and vp.Y and vp.Y >= 1) then
+return
+end
+local screenAspect = vp.X / vp.Y
+local k = math.clamp(screenAspect / ratio, 0.5, 2.5)
+if math.abs(k - 1) < 0.001 then
+return
+end
+local baseCF = cam.CFrame
+local baseFOV = tonumber(cam.FieldOfView) or 70
+local half = math.rad(baseFOV) * 0.5
+local outFOV = math.deg(math.atan(math.tan(half) / k) * 2)
+if outFOV > 120 then
+outFOV = 120
+k = math.tan(half) / math.tan(math.rad(outFOV) * 0.5)
+end
+local outCF = baseCF * CFrame.new(0, 0, 0, 1, 0, 0, 0, 1 / k, 0, 0, 0, 1)
+CameraState.baseCF, CameraState.outCF = baseCF, outCF
+CameraState.baseFOV, CameraState.outFOV = baseFOV, outFOV
+cam.CFrame = outCF
+cam.FieldOfView = outFOV
+end
+local ASPECT_BIND = "NeverlarpAspect"
+pcall(function()
+RunService:UnbindFromRenderStep(ASPECT_BIND)
+end)
+RunService:BindToRenderStep(ASPECT_BIND, Enum.RenderPriority.Last.Value, function()
+if stopped then
+return
+end
+pcall(applyAspectCamera)
+end)
 local function isnan(x)
 return type(x) == "number" and x ~= x
 end
@@ -21170,7 +21554,12 @@ end)
 toggle(MoveSection, "omnisprint", "nl_move_omnisprint", Move.OmniSprint, function(v)
 Move.OmniSprint = v == true
 end, "full sprint speed in every direction without holding shift")
+toggle(MoveSection, "mobile shooting", "nl_move_mobileshoot", Move.MobileShoot, function(v)
+Move.MobileShoot = v == true
+applyMobileShooting()
+end, "shoot while running / sprinting: keeps sprint speed while firing and removes the sprint fire delay")
 MoveSection:Label({ Name = "omnisprint: sprint in all directions (back / side / diagonal)" })
+MoveSection:Label({ Name = "mobile shooting: fire while sprinting at full run speed" })
 MoveSection:Label({ Name = "height peek (hold only): hold the key for a fast upward boost (max 3 studs), release to drop" })
 MoveSection:Label({ Name = "no anchoring / teleporting - shots at the peak register" })
 MoveSection:Label({ Name = "bunnyhop: hold Space + WASD - instant velocity turns / stops" })
@@ -23515,6 +23904,21 @@ TPSection:Label({ Name = "uses your real character model, hides the first-person
 TPSection:Label({ Name = "cs2-style held-gun arms, run / jump / crouch body animation" })
 TPSection:Label({ Name = "third person stays active while scoping; custom reticle stays visible" })
 TPSection:Label({ Name = "game scope blackout is removed via Visuals -> Crosshair -> remove game scope" })
+local CameraSection = MiscPage:Section({ Name = "Camera", Side = 2 })
+toggle(CameraSection, "fov changer", "nl_cam_fov_enabled", CameraCfg.FovEnabled, function(v)
+CameraCfg.FovEnabled = v == true
+end, "overrides the game's camera field of view")
+slider(CameraSection, "camera fov", "nl_cam_fov", 50, 120, CameraCfg.Fov, 1, " deg", function(v)
+CameraCfg.Fov = v
+end)
+dropdown(CameraSection, "aspect ratio", "nl_cam_aspect", { "Off", "16:10", "16:9", "4:3", "5:4", "3:2", "1:1", "21:9", "32:9", "Custom" }, CameraCfg.Aspect, function(v)
+CameraCfg.Aspect = v
+end, 130)
+slider(CameraSection, "custom ratio", "nl_cam_ratio", 0.5, 4, CameraCfg.CustomRatio, 0.01, "", function(v)
+CameraCfg.CustomRatio = v
+end)
+CameraSection:Label({ Name = "fov changer: overrides camera FOV (game FOV keys reset while on)" })
+CameraSection:Label({ Name = "aspect ratio: emulates stretched / ultra-wide aspect ratios" })
 local function onRender(dt)
 if stopped then
 return
@@ -23530,6 +23934,7 @@ pcall(updateAutoRejoin)
 pcall(applyStaminaPatch)
 pcall(healEngineNaN)
 pcall(applyEngineTweaks)
+pcall(updateCameraTweaks)
 end
 Library:Connect(RunService.RenderStepped, onRender)
 Library:Connect(RunService.Stepped, function()
@@ -23555,6 +23960,14 @@ Move.Fly = false
 Move.Bhop = false
 Move.OmniSprint = false
 Move.NoFall = false
+Move.MobileShoot = false
+pcall(restorePrefix, "mobileshoot:")
+CameraCfg.FovEnabled = false
+CameraCfg.Aspect = "Off"
+pcall(restoreCameraTweaks)
+pcall(function()
+RunService:UnbindFromRenderStep(ASPECT_BIND)
+end)
 NameChanger.Enabled = false
 sharedEnv.__NeverlarpNameSpoofed = nil
 pcall(restoreRealIdentity)
@@ -23615,6 +24028,8 @@ return ThirdPerson.Enabled == true
 end,
 Inf = Inf,
 Tweaks = Tweaks,
+CameraCfg = CameraCfg,
+CameraState = CameraState,
 WorldEnv = WorldEnv,
 ApplyWorldEnvironment = applyWorldEnvironment,
 ApplyTweaks = applyTweaks,
@@ -24060,6 +24475,12 @@ local BUNDLED_DEFAULTS = {
 ["nl_cross_style"] = "Cross + Dot",
 ["nl_cross_thickness"] = 2,
 ["nl_cross_tracking"] = "Off",
+["nl_scope_phantom"] = false,
+["nl_scope_remove"] = true,
+["nl_cam_aspect"] = "Off",
+["nl_cam_fov"] = 105,
+["nl_cam_fov_enabled"] = false,
+["nl_cam_ratio"] = 1.7777777777777777,
 ["nl_esp_armor"] = false,
 ["nl_esp_box_corner"] = 2,
 ["nl_esp_box_fill"] = false,
@@ -24161,6 +24582,7 @@ local BUNDLED_DEFAULTS = {
 ["nl_move_flyheight"] = 3,
 ["nl_move_flyspeed"] = 30,
 ["nl_move_jumppower"] = 18,
+["nl_move_mobileshoot"] = false,
 ["nl_move_noclip"] = false,
 ["nl_move_noclip_key"] = { ["Key"] = "Enum.KeyCode.P", ["Mode"] = "Toggle" },
 ["nl_oof_color"] = { ["Color"] = "#ff6ec7", ["Alpha"] = 1 },
@@ -24231,6 +24653,9 @@ local BUNDLED_DEFAULTS = {
 ["nl_tweak_nosway"] = false,
 ["nl_vm_enabled"] = false,
 ["nl_vm_scale"] = 1,
+["nl_vm_spin"] = false,
+["nl_vm_spinaxis"] = "Roll",
+["nl_vm_spinspeed"] = 180,
 ["nl_vm_x"] = 0,
 ["nl_vm_y"] = 0,
 ["nl_vm_z"] = 0,
