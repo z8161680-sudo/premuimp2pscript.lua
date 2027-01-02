@@ -20734,8 +20734,9 @@ end
 return nil
 end
 local lastBhopJump = 0
-local bhopPhase = 0
+local bhopAir = false
 local BHOP_MAX_VEL = 13
+local BHOP_JUMP_COOLDOWN = 0.045
 local function bhopJumpCap()
 local cap = 13
 if OgConfig and type(OgConfig.Move) == "table" and type(OgConfig.Move.JumpUp) == "number" then
@@ -20743,19 +20744,28 @@ cap = math.min(math.clamp(OgConfig.Move.JumpUp, 10, 22), BHOP_MAX_VEL)
 end
 return cap
 end
-local BHOP_STATE = {
-Running = Enum.HumanoidStateType.Running,
-Landed = Enum.HumanoidStateType.Landed,
-Jumping = Enum.HumanoidStateType.Jumping,
-Freefall = Enum.HumanoidStateType.Freefall,
-}
+local function bhopSpeedCap()
+local base, over = 20.5, 1.3
+if OgConfig and type(OgConfig.Move) == "table" then
+local mv = OgConfig.Move
+base = math.max(tonumber(mv.Sprint) or base, tonumber(mv.Walk) or 0)
+over = tonumber(mv.Over) or over
+end
+local gameCeiling = base * over + 4
+return math.clamp(gameCeiling * 1.15, 26, 38)
+end
 local function updateBhop()
-if not Move.Bhop or Move.Fly then
+if not Move.Bhop then
+return
+end
+if Move.Fly then
+lastBhopJump = 0
+bhopAir = false
 return
 end
 if not (HeldKeys[KEY_SPACE] == true or UserInputService:IsKeyDown(KEY_SPACE)) then
 lastBhopJump = 0
-bhopPhase = 0
+bhopAir = false
 return
 end
 local char, hum, root = getLocalRig()
@@ -20767,35 +20777,44 @@ if root.Anchored then
 return
 end
 local dir = getWishDir(cam)
-local speed = math.clamp(tonumber(Move.BhopSpeed) or 28, 8, 30)
+local speedCap = bhopSpeedCap()
+local speed = math.clamp(tonumber(Move.BhopSpeed) or 28, 8, speedCap)
 local jumpCap = bhopJumpCap()
 local power = math.clamp(tonumber(Move.JumpPower) or jumpCap, 5, jumpCap)
 local now = os.clock()
 local v = root.AssemblyLinearVelocity
 local state = hum:GetState()
-local air = state == BHOP_STATE.Jumping or state == BHOP_STATE.Freefall
-or hum.FloorMaterial == Enum.Material.Air
-local grounded = (state == BHOP_STATE.Running or state == BHOP_STATE.Landed)
-and hum.FloorMaterial ~= Enum.Material.Air and v.Y <= 1.0
-if bhopPhase == 1 then
-if air then
-bhopPhase = 2
-elseif grounded and now - lastBhopJump > 0.2 then
-bhopPhase = 0
-end
-elseif bhopPhase == 2 then
-if grounded then
-bhopPhase = 0
-end
+local stateAir = state == Enum.HumanoidStateType.Jumping
+or state == Enum.HumanoidStateType.Freefall
+local floorAir = hum.FloorMaterial == Enum.Material.Air
+local blocked = state == Enum.HumanoidStateType.Seated
+or state == Enum.HumanoidStateType.Dead
+or state == Enum.HumanoidStateType.Climbing
+or state == Enum.HumanoidStateType.Swimming
+or state == Enum.HumanoidStateType.PlatformStanding
+local grounded = (not blocked) and (not stateAir) and (not floorAir) and v.Y <= 2.0
+if stateAir or floorAir then
+bhopAir = true
+elseif grounded then
+bhopAir = false
 end
 hum:Move(Vector3.zero, false)
 local hx, hz = 0, 0
 if dir then
-hx, hz = dir.X * speed, dir.Z * speed
+local useSpeed = speed
+if not grounded then
+local curH = Vector3.new(v.X, 0, v.Z).Magnitude
+if curH > useSpeed then
+useSpeed = math.min(curH, speedCap)
 end
-if bhopPhase == 0 and grounded then
-bhopPhase = 1
+end
+hx, hz = dir.X * useSpeed, dir.Z * useSpeed
+elseif not grounded then
+hx, hz = v.X, v.Z
+end
+if grounded and now - lastBhopJump >= BHOP_JUMP_COOLDOWN then
 lastBhopJump = now
+bhopAir = true
 local gravity = Workspace.Gravity > 0 and Workspace.Gravity or 35
 hum.JumpHeight = math.max((power * power) / (2 * gravity), 0.1)
 hum.Jump = true
@@ -21838,9 +21857,13 @@ toggle(MoveSection, "no fall damage", "nl_move_nofall", Move.NoFall, function(v)
 Move.NoFall = v == true
 end, "caps fall speed below the game's fall damage threshold")
 toggle(MoveSection, "bunnyhop", "nl_move_bhop", Move.Bhop, function(v)
-Move.Bhop = v
-end)
-slider(MoveSection, "bhop speed", "nl_move_bhopspeed", 10, 80, Move.BhopSpeed, 1, " studs/s", function(v)
+Move.Bhop = v == true
+if not Move.Bhop then
+lastBhopJump = 0
+bhopAir = false
+end
+end, "hold Space + WASD: instant hops on every landing with safe speed boost")
+slider(MoveSection, "bhop speed", "nl_move_bhopspeed", 10, 40, Move.BhopSpeed, 1, " studs/s", function(v)
 Move.BhopSpeed = v
 end)
 toggle(MoveSection, "omnisprint", "nl_move_omnisprint", Move.OmniSprint, function(v)
@@ -21855,6 +21878,7 @@ MoveSection:Label({ Name = "mobile shooting: fire while sprinting at full run sp
 MoveSection:Label({ Name = "height peek (hold only): hold the key for a fast upward boost (max 3 studs), release to drop" })
 MoveSection:Label({ Name = "no anchoring / teleporting - shots at the peak register" })
 MoveSection:Label({ Name = "bunnyhop: hold Space + WASD - instant velocity turns / stops" })
+MoveSection:Label({ Name = "bhop speed is capped just above the game's own movement limit" })
 toggle(NameSection, "force name changer", "nl_fnc_enabled", NameChanger.Enabled, function(v)
 NameChanger.Enabled = v == true
 sharedEnv.__NeverlarpNameSpoofed = NameChanger.Enabled or nil
